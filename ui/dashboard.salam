@@ -1,0 +1,236 @@
+import dom
+import encoding.json
+import web.browser
+
+mut jobs := Vector {} as Vector<Job>
+mut paused := false
+mut notice := "Loading"
+mut problem := ""
+
+struct Job:
+    pub id: int = 0
+    pub state: str = ""
+    pub source: str = ""
+    pub title: str = ""
+    pub size: int = 0
+    pub note: str = ""
+end
+
+struct State:
+    pub paused: bool = false
+    pub jobs: Vector<Job> = Vector {}
+end
+
+struct Answer:
+    pub error: str = ""
+end
+
+func got(status: int, text: str):
+    if status != 200:
+        notice = "The server did not answer (" + status + ")"
+        ret
+    end
+    mut s := State {}
+    try:
+        json.UnmarshalLenient(text, s)
+        jobs = s.jobs
+        paused = s.paused
+        notice = jobs.Len() == 0 ? "No jobs yet" : ""
+    catch e:
+        notice = e.message
+    end
+end
+
+func refresh():
+    browser.Get("/api/state", 5000, got)
+end
+
+func changed(reply: browser.Response):
+    mut a := Answer {}
+    try:
+        json.UnmarshalLenient(reply.text, a)
+        problem = a.error
+    catch _e:
+        problem = "The request failed"
+    end
+    refresh()
+end
+
+func act(path: str):
+    mut options := browser.RequestOptions { method = "POST", url = path, timeout_ms = 10000 }
+    options.SetHeader("X-Spq", "1")
+    browser.Send(options, changed)
+end
+
+func toggle():
+    act(paused ? "/api/resume" : "/api/pause")
+end
+
+func upload():
+    mut options := browser.RequestOptions {
+        method = "POST", url = "/api/upload", timeout_ms = 60000
+    }
+    options.SetHeader("X-Spq", "1")
+    browser.Upload(
+        options,
+        "file",
+        dom.ById("file"),
+        (_loaded: int, _total: int): problem = "Sending" end,
+        (reply: browser.Response): changed(reply) end
+    )
+end
+
+func BadgeKind(state: str): str:
+    if state == "failed" or state == "attention":
+        ret "destructive"
+    end
+    ret state == "done" ? "secondary" : "default"
+end
+
+component Row(id: int, state: str, source: str, title: str, size: int, note: str):
+    row:
+        column:
+            content = id
+        end
+        column:
+            badge:
+                variant = BadgeKind(state)
+                content = state
+            end
+        end
+        column:
+            content = title
+        end
+        column:
+            content = source
+        end
+        column:
+            content = size
+        end
+        column:
+            content = note
+        end
+        column:
+            if (state == "queued" or state == "printing"):
+                button:
+                    variant = "outline"
+                    size = "sm"
+                    click = (): act("/api/cancel/" + id) end
+                    content = "Cancel"
+                end
+            end
+            if (state == "done" or state == "failed" or state == "canceled" or state == "attention"):
+                button:
+                    variant = "outline"
+                    size = "sm"
+                    click = (): act("/api/retry/" + id) end
+                    content = "Print again"
+                end
+            end
+        end
+    end
+end
+
+component App:
+    on mount:
+        refresh()
+        timer := dom.SetInterval(refresh, 3000 as i64)
+        ret (): dom.ClearInterval(timer) end
+    end
+
+    box:
+        padding = 24
+        gap = 16
+        max width = 960
+        margin = 0, "auto"
+        heading:
+            size = 1
+            content = "Print queue"
+        end
+        card:
+            card content:
+                box:
+                    layout = "row"
+                    gap = 12
+                    wrap = true
+                    align = "center"
+                    button:
+                        click = toggle
+                        content = paused ? "Resume the queue" : "Pause the queue"
+                    end
+                    input:
+                        id = "file"
+                        type = "file"
+                        aria label = "File to print"
+                    end
+                    button:
+                        variant = "secondary"
+                        click = upload
+                        content = "Print file"
+                    end
+                end
+                if paused:
+                    paragraph:
+                        content = "The queue is paused. New jobs wait."
+                    end
+                end
+                if problem.Len() > 0:
+                    paragraph:
+                        content = problem
+                    end
+                end
+            end
+        end
+        if notice.Len() > 0:
+            paragraph:
+                content = notice
+            end
+        end
+        table:
+            header:
+                row:
+                    column:
+                        content = "Job"
+                    end
+                    column:
+                        content = "State"
+                    end
+                    column:
+                        content = "File"
+                    end
+                    column:
+                        content = "From"
+                    end
+                    column:
+                        content = "Bytes"
+                    end
+                    column:
+                        content = "Note"
+                    end
+                    column:
+                        content = ""
+                    end
+                end
+            end
+            main:
+                each j in jobs:
+                    Row:
+                        key = j.id
+                        id = j.id
+                        state = j.state
+                        source = j.source
+                        title = j.title
+                        size = j.size
+                        note = j.note
+                    end
+                end
+            end
+        end
+    end
+end
+
+page:
+    design = "shadcn"
+    title = "Print queue"
+    App: end
+end
