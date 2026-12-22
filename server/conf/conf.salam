@@ -1,0 +1,54 @@
+package conf
+
+import config
+import fs
+import str
+
+pub struct Settings:
+    pub bind: str = "0.0.0.0"
+    pub port: int = 9100
+    pub data_dir: str = "spq-data"
+    pub printer: str = ""
+    pub allow: str = ""
+    pub idle_seconds: int = 30
+    pub max_job_mb: int = 32
+    pub keep_days: int = 7
+end
+
+pub func Load(path: str): Settings:
+    mut s := Settings {}
+    if not fs.Exists(path):
+        ret s
+    end
+    mut c := config.LoadINI(path)
+    s.bind = str.Clone(config.GetOr(c, "server.bind", s.bind))
+    s.port = config.GetInt(c, "server.port", s.port as i64) as int
+    s.data_dir = str.Clone(config.GetOr(c, "server.data_dir", s.data_dir))
+    s.allow = str.Clone(config.GetOr(c, "server.allow", s.allow))
+    s.idle_seconds = config.GetInt(c, "server.idle_seconds", s.idle_seconds as i64) as int
+    s.max_job_mb = config.GetInt(c, "server.max_job_mb", s.max_job_mb as i64) as int
+    s.keep_days = config.GetInt(c, "server.keep_days", s.keep_days as i64) as int
+    s.printer = str.Clone(config.GetOr(c, "printer.name", s.printer))
+    config.Free(c)
+    ret s
+end
+
+pub func Allowed(s: Settings, address: str): bool:
+    if s.allow.Len() == 0:
+        ret true
+    end
+    prefixes := s.allow.Split(",")
+    mut ok := false
+    each entry in prefixes:
+        prefix := entry.Trim()
+        if prefix.Len() > 0 and str.StartsWith(address, prefix):
+            ok = true
+        end
+    end
+    prefixes.Free()
+    ret ok
+end
+
+pub func SpoolDir(s: Settings): str:
+    ret s.data_dir + "/spool"
+end

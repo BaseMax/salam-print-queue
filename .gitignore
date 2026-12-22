@@ -1,0 +1,5 @@
+spq
+*.exe
+spq.ini
+spq-data/
+.salam-build/
