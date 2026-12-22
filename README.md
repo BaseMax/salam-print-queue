@@ -11,10 +11,12 @@ computer with the GoDEX driver --TCP 9100--> spq (Linux) --> CUPS --USB--> print
 ## What it does today
 
 - Receives jobs on raw port 9100, the protocol of network printers.
-- Passes printer-language jobs to the printer unchanged; renders PDF, PostScript, PNG, JPEG and GIF through the CUPS driver.
+- Passes printer-language jobs to the printer unchanged; renders PDF, PostScript, PNG and JPEG through the CUPS driver.
 - Keeps the queue on disk, so a restart loses nothing and sends nothing twice.
 - Shows why the printer stopped (for example out of labels).
 - Lists, cancels, retries, pauses and resumes jobs from the command line.
+
+Tested with a real CUPS in a container (raw queue, and a generic label driver for documents). Not yet tested with a GoDEX G500 or from a real Windows or macOS computer.
 
 Not built yet: web dashboard, upload page, client tool, driverless IPP printing.
 
@@ -35,7 +37,9 @@ cp spq.example.ini spq.ini
 ./spq serve
 ```
 
-`sudo ./spq --config /etc/spq.ini install` runs it as a system service.
+Before real use, set `printer.name` in `spq.ini` to the queue name from `lpstat -p`, and `server.allow` to the address prefixes of your network or VPN.
+
+`sudo ./spq --config /etc/spq.ini install` installs it as a system service. The generated unit has been checked, but not yet run under systemd.
 
 | Command | Effect |
 |---|---|
@@ -53,11 +57,11 @@ Pass the same `--config` to these commands as to the service.
 |---|---|---|
 | `server.bind` | `0.0.0.0` | address to listen on |
 | `server.port` | `9100` | raw printing port |
-| `server.data_dir` | `spq-data` | queue database and job files |
+| `server.data_dir` | `spq-data` | queue database and job files, relative to the settings file |
 | `server.allow` | empty (everyone) | comma separated address prefixes that may print |
 | `server.idle_seconds` | `30` | drop a connection that stops sending |
 | `server.max_job_mb` | `32` | largest accepted job |
-| `server.keep_days` | `7` | how long finished jobs are kept |
+| `server.keep_days` | `7` | how long done, canceled and failed jobs are kept; jobs that need attention stay |
 | `printer.name` | empty (CUPS default) | CUPS printer to use |
 
 Port 9100 has no password, as on any network printer. Set `server.allow` and do not expose the port to the internet.
