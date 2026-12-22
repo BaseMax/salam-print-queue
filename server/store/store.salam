@@ -14,6 +14,7 @@ pub const CANCELED := "canceled"
 pub const ATTENTION := "attention"
 
 const _COLUMNS := "SELECT id, state, source, title, path, size, raw, cups_id, note, created FROM jobs "
+const _BY_ID := "SELECT id, state, source, title, path, size, raw, cups_id, note, created FROM jobs WHERE id = "
 
 pub struct Job:
     pub id: i64 = 0
@@ -31,14 +32,14 @@ end
 func _read(rows: sqlite.Rows): Job:
     ret Job {
         id = rows.Int64(0),
-        state = str.Clone(rows.Text(1)),
-        source = str.Clone(rows.Text(2)),
-        title = str.Clone(rows.Text(3)),
-        path = str.Clone(rows.Text(4)),
+        state = rows.Text(1),
+        source = rows.Text(2),
+        title = rows.Text(3),
+        path = rows.Text(4),
         size = rows.Int64(5),
         raw = rows.Int(6) != 0,
-        cups_id = str.Clone(rows.Text(7)),
-        note = str.Clone(rows.Text(8)),
+        cups_id = rows.Text(7),
+        note = rows.Text(8),
         created = rows.Int64(9)
     }
 end
@@ -91,8 +92,7 @@ pub func Add(db: sqlite.Database, source: str, title: str, path: str, size: i64,
 end
 
 pub func Get(db: sqlite.Database, id: i64, job &: Job): bool:
-    number := str.FromInt(id)
-    query := _COLUMNS + "WHERE id = " + number
+    query := _BY_ID + str.FromInt(id)
     found := _list(db, query)
     mut ok := false
     if found.Len() > 0:

@@ -59,7 +59,7 @@ pub func Listed(listing: str, id: str): bool:
             found = true
         end
     end
-    lines.Free()
+    lines.FreeAll()
     ret found
 end
 
@@ -81,7 +81,7 @@ pub func FinishedState(listing: str, id: str): State:
             end
         end
     end
-    lines.Free()
+    lines.FreeAll()
     ret state
 end
 
@@ -148,6 +148,6 @@ pub func Trouble(printer: str): str:
             note = text
         end
     end
-    lines.Free()
+    lines.FreeAll()
     ret str.Clone(note)
 end

@@ -45,7 +45,7 @@ pub func Allowed(s: Settings, address: str): bool:
             ok = true
         end
     end
-    prefixes.Free()
+    prefixes.FreeAll()
     ret ok
 end
 
