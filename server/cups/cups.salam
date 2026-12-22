@@ -1,0 +1,153 @@
+package cups
+
+import os.shell
+import str
+
+pub enum State:
+    Pending, Done, Canceled, Failed, Unknown
+end
+
+pub struct Sent:
+    pub id: str = ""
+    pub error: str = ""
+end
+
+func _run(command: str, args: Vector<str>): shell.CmdResult:
+    mut full := Vector {} as Vector<str>
+    full.Push("LC_ALL=C")
+    full.Push(command)
+    each a in args:
+        full.Push(a)
+    end
+    res := shell.Run("env", full)
+    full.Free()
+    args.Free()
+    ret res
+end
+
+func _list(values: str[]): Vector<str>:
+    mut out := Vector {} as Vector<str>
+    each v in values:
+        out.Push(v)
+    end
+    ret out
+end
+
+func _starts_entry(line: str, id: str): bool:
+    ret str.StartsWith(line, id + " ")
+end
+
+pub func ParseRequestId(text: str): str:
+    marker := "request id is "
+    at := text.Find(marker)
+    if at < 0:
+        ret ""
+    end
+    rest := text.Substr(at + marker.Len(), text.Len() - at - marker.Len())
+    space := rest.Find(" ")
+    if space < 0:
+        ret str.Clone(rest.Trim())
+    end
+    ret str.Clone(rest.Substr(0, space))
+end
+
+pub func Listed(listing: str, id: str): bool:
+    lines := listing.Split("\n")
+    mut found := false
+    each line in lines:
+        if _starts_entry(line, id):
+            found = true
+        end
+    end
+    lines.Free()
+    ret found
+end
+
+pub func FinishedState(listing: str, id: str): State:
+    lines := listing.Split("\n")
+    mut inside := false
+    mut state := State.Unknown
+    each line in lines:
+        if line.Len() > 0 and not str.StartsWith(line, " ") and not str.StartsWith(line, "\t"):
+            inside = _starts_entry(line, id)
+            if inside:
+                state = State.Done
+            end
+        else inside and str.Contains(line, "Alerts:"):
+            if str.Contains(line, "canceled"):
+                state = State.Canceled
+            else str.Contains(line, "abort") or str.Contains(line, "completed-with-errors"):
+                state = State.Failed
+            end
+        end
+    end
+    lines.Free()
+    ret state
+end
+
+pub func Submit(printer: str, path: str, title: str, raw: bool): Sent:
+    mut args := Vector {} as Vector<str>
+    if printer.Len() > 0:
+        args.Push("-d")
+        args.Push(printer)
+    end
+    args.Push("-t")
+    args.Push(title)
+    if raw:
+        args.Push("-o")
+        args.Push("raw")
+    end
+    args.Push("--")
+    args.Push(path)
+    res := _run("lp", args)
+    if res.code != 0:
+        why := res.err.Trim()
+        ret Sent { error = str.Clone(why.Len() > 0 ? why : "cannot run lp") }
+    end
+    ret Sent { id = ParseRequestId(res.out) }
+end
+
+pub func Check(id: str): State:
+    waiting := _run("lpstat", _list(["-W", "not-completed", "-o"]))
+    if waiting.code != 0:
+        ret State.Pending
+    end
+    if Listed(waiting.out, id):
+        ret State.Pending
+    end
+    finished := _run("lpstat", _list(["-l", "-W", "completed", "-o"]))
+    if finished.code != 0:
+        ret State.Pending
+    end
+    ret FinishedState(finished.out, id)
+end
+
+pub func Cancel(id: str): bool:
+    res := _run("cancel", _list([id]))
+    ret res.code == 0
+end
+
+pub func Trouble(printer: str): str:
+    if printer.Len() == 0:
+        ret ""
+    end
+    res := _run("lpstat", _list(["-l", "-p", printer]))
+    if res.code != 0:
+        ret str.Clone(res.err.Trim())
+    end
+    lines := res.out.Split("\n")
+    mut note := ""
+    repeat lines.Len() in i:
+        text := lines.Get(i).Trim()
+        if str.Contains(text, "disabled since"):
+            reason := i + 1 < lines.Len() ? lines.Get(i + 1).Trim() : ""
+            note = "printer stopped: " + reason
+            break
+        end
+        if str.StartsWith(text, "Alerts:") and not str.Contains(text, "none"):
+            note = text
+        end
+    end
+    lines.Free()
+    ret str.Clone(note)
+end
