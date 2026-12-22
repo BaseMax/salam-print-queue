@@ -1,0 +1,260 @@
+package main
+
+import fs
+import mem
+import net.tcp
+import os
+import os.platform
+import os.shell
+import str
+
+const _PORT := 9100
+const _WINDOWS_NAME := "Label queue"
+const _UNIX_NAME := "LabelQueue"
+
+func _usage():
+    println "usage: spq-client COMMAND"
+    println "  add SERVER [DRIVER]   add the label queue as a printer on this computer"
+    println "  remove                remove that printer"
+    println "  test SERVER           check that the server can be reached"
+    println "  send SERVER FILE      send a file to the queue"
+    println "options: --port N (default 9100)"
+end
+
+func _plain_host(host: str): bool:
+    if host.Len() == 0 or str.StartsWith(host, "-"):
+        ret false
+    end
+    repeat host.Len() in i:
+        c := host.Substr(i, 1)
+        if not "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:".Includes(c):
+            ret false
+        end
+    end
+    ret true
+end
+
+func _quote(text: str): str:
+    ret "'" + str.Replace(text, "'", "''") + "'"
+end
+
+func _run(command: str, args: Vector<str>): shell.CmdResult:
+    res := shell.Run(command, args)
+    args.Free()
+    ret res
+end
+
+func _powershell(script: str): shell.CmdResult:
+    mut args := Vector {} as Vector<str>
+    args.Push("-NoProfile")
+    args.Push("-NonInteractive")
+    args.Push("-Command")
+    args.Push("$ErrorActionPreference = 'Stop'; " + script)
+    ret _run("powershell", args)
+end
+
+func _fail(what: str, res: shell.CmdResult): int:
+    why := res.err.Trim()
+    printerrln what
+    if why.Len() > 0:
+        printerrln why
+    end
+    ret 1
+end
+
+func _windows_driver(): str:
+    res := _powershell(
+        "Get-PrinterDriver | Where-Object Name -like '*G500*' | Select-Object -First 1 -ExpandProperty Name"
+    )
+    ret res.code == 0 ? str.Clone(res.out.Trim()) : ""
+end
+
+func _unix_model(): str:
+    mut args := Vector {} as Vector<str>
+    args.Push("-m")
+    res := _run("lpinfo", args)
+    if res.code != 0:
+        ret ""
+    end
+    lines := res.out.Split("\n")
+    mut model := ""
+    each line in lines:
+        if model.Len() == 0 and str.Contains(str.Lower(line), "g500"):
+            space := line.Find(" ")
+            if space > 0:
+                model = str.Clone(line.Substr(0, space))
+            end
+        end
+    end
+    lines.FreeAll()
+    ret model
+end
+
+func _add_windows(server: str, port: int, wanted: str): int:
+    driver := wanted.Len() > 0 ? wanted : _windows_driver()
+    if driver.Len() == 0:
+        printerrln "install the GoDEX G500 driver first, or give its name: spq-client add SERVER DRIVER"
+        ret 1
+    end
+    port_name := _quote("SPQ_" + server + "_" + str.FromInt(port as i64))
+    make_port := "if (-not (Get-PrinterPort -Name " + port_name +
+        " -ErrorAction SilentlyContinue)) { Add-PrinterPort -Name " + port_name +
+        " -PrinterHostAddress " + _quote(
+            server
+        ) + " -PortNumber " + str.FromInt(port as i64) + " }; "
+    res := _powershell(
+        make_port + "Add-Printer -Name " + _quote(
+            _WINDOWS_NAME
+        ) + " -DriverName " + _quote(driver) + " -PortName " + port_name
+    )
+    if res.code != 0:
+        ret _fail("cannot add the printer, run this as administrator", res)
+    end
+    println "added the printer", _WINDOWS_NAME
+    println "set the label size in its properties, then print a test page"
+    ret 0
+end
+
+func _add_unix(server: str, port: int, wanted: str): int:
+    model := wanted.Len() > 0 ? wanted : _unix_model()
+    if model.Len() == 0:
+        printerrln "install the GoDEX driver first, or give a model from 'lpinfo -m': spq-client add SERVER MODEL"
+        ret 1
+    end
+    mut args := Vector {} as Vector<str>
+    args.Push("-p")
+    args.Push(_UNIX_NAME)
+    args.Push("-E")
+    args.Push("-v")
+    args.Push("socket://" + server + ":" + str.FromInt(port as i64))
+    args.Push("-m")
+    args.Push(model)
+    res := _run("lpadmin", args)
+    if res.code != 0:
+        ret _fail("cannot add the printer, try again with sudo", res)
+    end
+    println "added the printer", _UNIX_NAME
+    ret 0
+end
+
+func _remove(): int:
+    if platform.IsWindows():
+        res := _powershell("Remove-Printer -Name " + _quote(_WINDOWS_NAME))
+        if res.code != 0:
+            ret _fail("cannot remove the printer", res)
+        end
+    else:
+        mut args := Vector {} as Vector<str>
+        args.Push("-x")
+        args.Push(_UNIX_NAME)
+        res := _run("lpadmin", args)
+        if res.code != 0:
+            ret _fail("cannot remove the printer, try again with sudo", res)
+        end
+    end
+    println "removed the printer"
+    ret 0
+end
+
+func _connect(server: str, port: int): tcp.Conn:
+    conn := tcp.DialTimeout(server, port, 5000)
+    if not tcp.ConnOk(conn):
+        printerrln "cannot reach", server, "on port", port
+    end
+    ret conn
+end
+
+func _test(server: str, port: int): int:
+    conn := _connect(server, port)
+    if not tcp.ConnOk(conn):
+        ret 1
+    end
+    tcp.Close(conn)
+    println "the server answers on port", port
+    ret 0
+end
+
+func _send(server: str, port: int, file: str): int:
+    if not fs.Exists(file):
+        printerrln "there is no file", file
+        ret 1
+    end
+    data := fs.ReadAllBytes(file)
+    defer data.Free()
+    total := data.Len()
+    if total == 0:
+        printerrln "the file is empty"
+        ret 1
+    end
+    conn := _connect(server, port)
+    if not tcp.ConnOk(conn):
+        ret 1
+    end
+    buf := mem.Allocate(total as u64)
+    bytes := buf as u8*
+    repeat total in i:
+        bytes[i] = data.Get(i)
+    end
+    tcp.SetWriteDeadline(conn, 60000)
+    mut sent := 0
+    until sent < total:
+        wrote := tcp.WriteBytes(
+            conn, ((buf as u64) + sent as u64) as void*, total - sent
+        )
+        if wrote <= 0:
+            break
+        end
+        sent += wrote
+    end
+    mem.Free(buf)
+    tcp.Close(conn)
+    if sent < total:
+        printerrln "the server stopped taking data"
+        ret 1
+    end
+    println "sent", total, "bytes"
+    ret 0
+end
+
+func main:
+    argv := os.Args()
+    mut port := _PORT
+    mut words := Vector {} as Vector<str>
+    mut i := 1
+    until i < argv.Len():
+        if argv.Get(i) == "--port" and i + 1 < argv.Len():
+            port = str.ToInt(argv.Get(i + 1))
+            i += 2
+        else:
+            words.Push(argv.Get(i))
+            i++
+        end
+    end
+    count := words.Len()
+    command := count > 0 ? words.Get(0) : ""
+    if command == "remove" and count == 1:
+        ret _remove()
+    end
+    if count < 2 or port < 1 or port > 65535:
+        _usage()
+        ret 1
+    end
+    server := words.Get(1)
+    if not _plain_host(server):
+        printerrln "not a server name or address:", server
+        ret 1
+    end
+    if command == "add" and count <= 3:
+        wanted := count == 3 ? words.Get(2) : ""
+        if platform.IsWindows():
+            ret _add_windows(server, port, wanted)
+        end
+        ret _add_unix(server, port, wanted)
+    else command == "test" and count == 2:
+        ret _test(server, port)
+    else command == "send" and count == 3:
+        ret _send(server, port, words.Get(2))
+    end
+    _usage()
+    ret 1
+end

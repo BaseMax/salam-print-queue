@@ -4,3 +4,5 @@ spq.ini
 spq-data/
 .salam-build/
 public/
+spq-client
+dist/
