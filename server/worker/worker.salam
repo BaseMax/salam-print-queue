@@ -1,0 +1,127 @@
+package worker
+
+import db.sqlite
+import os
+import str
+import sync
+import time
+
+include conf "../conf/conf.salam"
+include store "../store/store.salam"
+include cups "../cups/cups.salam"
+
+const _POLL_MS := 700
+const _SLOW_POLL_MS := 3000
+const _SLOW_AFTER_MS := 30000
+const _CLEAN_EVERY_MS := 3600000
+
+func _log(text: str):
+    println time.FormatISO(time.Now()), text
+end
+
+func _finish(db: sqlite.Database, id: i64, state: str, note: str):
+    if not store.Move(db, id, store.PRINTING, state, note):
+        _moved := store.Move(db, id, store.CANCELING, state, note)
+    end
+    _log("job " + str.FromInt(id) + " " + state + " " + note)
+end
+
+func _cancel(db: sqlite.Database, job: store.Job):
+    if job.cups_id.Len() > 0 and not cups.Cancel(job.cups_id):
+        if cups.Check(job.cups_id) == cups.State.Pending:
+            store.SetNote(db, job.id, "CUPS did not cancel the job yet")
+            ret
+        end
+    end
+    _finish(db, job.id, store.CANCELED, "")
+end
+
+func _watch(db: sqlite.Database, settings: conf.Settings, id: i64):
+    started := sync.NowMs()
+    until true:
+        mut job := store.Job {}
+        if not store.Get(db, id, job):
+            ret
+        end
+        if job.state == store.CANCELING:
+            _cancel(db, job)
+            ret
+        end
+        state := cups.Check(job.cups_id)
+        if state == cups.State.Done:
+            _finish(db, id, store.DONE, "")
+            ret
+        else state == cups.State.Canceled:
+            _finish(db, id, store.CANCELED, "canceled in CUPS")
+            ret
+        else state == cups.State.Failed:
+            _finish(db, id, store.FAILED, "CUPS could not print the job")
+            ret
+        else state == cups.State.Unknown:
+            _finish(db, id, store.ATTENTION, "CUPS no longer knows this job, check the printer")
+            ret
+        end
+        trouble := cups.Trouble(settings.printer)
+        if trouble != job.note:
+            store.SetNote(db, id, trouble)
+        end
+        sync.SleepMs(sync.NowMs() - started < (_SLOW_AFTER_MS as i64) ? _POLL_MS : _SLOW_POLL_MS)
+    end
+end
+
+func _start(db: sqlite.Database, settings: conf.Settings, job: store.Job):
+    if not store.Move(db, job.id, store.QUEUED, store.PRINTING, ""):
+        ret
+    end
+    sent := cups.Submit(settings.printer, job.path, job.title, job.raw)
+    if sent.error.Len() > 0:
+        _finish(db, job.id, store.FAILED, sent.error)
+        ret
+    end
+    if sent.id.Len() == 0:
+        _finish(db, job.id, store.ATTENTION, "lp gave no job id")
+        ret
+    end
+    store.SetCupsId(db, job.id, sent.id)
+    _watch(db, settings, job.id)
+end
+
+func _resume(db: sqlite.Database, settings: conf.Settings, job: store.Job):
+    if job.cups_id.Len() > 0:
+        _watch(db, settings, job.id)
+    else job.state == store.CANCELING:
+        _finish(db, job.id, store.CANCELED, "")
+    else:
+        _finish(db, job.id, store.ATTENTION, "the server stopped while sending this job")
+    end
+end
+
+func _clean(db: sqlite.Database, settings: conf.Settings):
+    before := time.Now() - (settings.keep_days as i64) * (86400 as i64)
+    old := store.Expired(db, before)
+    each job in old:
+        _removed := os.Remove(job.path)
+        store.Forget(db, job.id)
+    end
+    old.Free()
+end
+
+pub func Run(settings: conf.Settings):
+    db := store.Open(settings.data_dir)
+    defer _closed := sqlite.Close(db)
+    mut cleaned := 0 as i64
+    until true:
+        if sync.NowMs() - cleaned > (_CLEAN_EVERY_MS as i64):
+            _clean(db, settings)
+            cleaned = sync.NowMs()
+        end
+        mut job := store.Job {}
+        if not store.Next(db, job):
+            sync.SleepMs(_POLL_MS)
+        else job.state == store.QUEUED:
+            _start(db, settings, job)
+        else:
+            _resume(db, settings, job)
+        end
+    end
+end
