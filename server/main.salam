@@ -9,6 +9,7 @@ import os.service
 import str
 import time
 
+include airprint "airprint/airprint.salam"
 include conf "conf/conf.salam"
 include store "store/store.salam"
 include intake "intake/intake.salam"
@@ -36,6 +37,13 @@ func _serve(settings: conf.Settings): int:
         ret 1
     end
     println "listening on", settings.bind, "port", settings.port
+    if settings.ipp_port > 0:
+        if not airprint.Serve(settings):
+            printerrln "cannot listen on", settings.bind, "port", settings.ipp_port
+            ret 1
+        end
+        println "IPP printer on port", settings.ipp_port
+    end
     if settings.web_password.Len() > 0:
         web.Serve(settings)
         println "dashboard on port", settings.web_port

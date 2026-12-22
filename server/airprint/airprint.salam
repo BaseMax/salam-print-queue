@@ -1,0 +1,621 @@
+package airprint
+
+import compress
+import crypto
+import db.sqlite
+import net.http
+import net.ipp
+import net.router
+import str
+import time
+
+include conf "../conf/conf.salam"
+include intake "../intake/intake.salam"
+include store "../store/store.salam"
+
+const _DPI := 203
+const _JOBS_SHOWN := 100
+const _MAX_COPIES := 99
+const _FORMATS := "application/pdf image/pwg-raster image/jpeg image/png application/postscript application/octet-stream"
+
+mut _settings := conf.Settings {}
+
+struct Label:
+    pub width: int = 0
+    pub height: int = 0
+end
+
+struct Call:
+    pub uri: str = ""
+    pub source: str = ""
+    pub offset: int = 0
+    pub length: int = 0
+end
+
+func _log(text: str):
+    println time.FormatISO(time.Now()), text
+end
+
+func _labels(): Vector<Label>:
+    mut out := Vector {} as Vector<Label>
+    sizes := _settings.media.Split(",")
+    each entry in sizes:
+        size := entry.Trim()
+        cross := size.Find("x")
+        if cross > 0:
+            width := str.ToInt(size.Substr(0, cross))
+            height := str.ToInt(size.Substr(cross + 1, size.Len() - cross - 1))
+            if width > 0 and height > 0:
+                out.Push(Label { width = width, height = height })
+            end
+        end
+    end
+    sizes.FreeAll()
+    if out.Len() == 0:
+        out.Push(Label { width = 100, height = 150 })
+    end
+    ret out
+end
+
+func _media_name(label: Label): str:
+    size := str.FromInt(label.width as i64) + "x" + str.FromInt(label.height as i64) + "mm"
+    ret "om_" + size + "_" + size
+end
+
+func _dimensions(label: Label): ipp.Value:
+    mut size := ipp.Collection()
+    size.Member("x-dimension", ipp.Integer(label.width * 100))
+    size.Member("y-dimension", ipp.Integer(label.height * 100))
+    ret size
+end
+
+func _media_col(label: Label): ipp.Value:
+    mut col := ipp.Collection()
+    col.Member("media-size", _dimensions(label))
+    col.Member("media-top-margin", ipp.Integer(0))
+    col.Member("media-bottom-margin", ipp.Integer(0))
+    col.Member("media-left-margin", ipp.Integer(0))
+    col.Member("media-right-margin", ipp.Integer(0))
+    ret col
+end
+
+func _words(reply &: ipp.Message, name: str, words: str):
+    parts := words.Split(" ")
+    each part in parts:
+        reply.Add(name, ipp.Keyword(part))
+    end
+    parts.FreeAll()
+end
+
+func _operations(reply &: ipp.Message):
+    reply.Add("operations-supported", ipp.Enum(ipp.Operation.PrintJob as int))
+    reply.Add("operations-supported", ipp.Enum(ipp.Operation.ValidateJob as int))
+    reply.Add("operations-supported", ipp.Enum(ipp.Operation.CreateJob as int))
+    reply.Add("operations-supported", ipp.Enum(ipp.Operation.SendDocument as int))
+    reply.Add("operations-supported", ipp.Enum(ipp.Operation.CancelJob as int))
+    reply.Add("operations-supported", ipp.Enum(ipp.Operation.GetJobAttributes as int))
+    reply.Add("operations-supported", ipp.Enum(ipp.Operation.GetJobs as int))
+    reply.Add("operations-supported", ipp.Enum(ipp.Operation.GetPrinterAttributes as int))
+end
+
+func _media(reply &: ipp.Message):
+    labels := _labels()
+    first := labels.Get(0)
+    reply.Add("media-default", ipp.Keyword(_media_name(first)))
+    reply.Add("media-ready", ipp.Keyword(_media_name(first)))
+    each label in labels:
+        reply.Add("media-supported", ipp.Keyword(_media_name(label)))
+    end
+    reply.Add("media-col-default", _media_col(first))
+    reply.Add("media-col-ready", _media_col(first))
+    each label in labels:
+        reply.Add("media-col-database", _media_col(label))
+    end
+    each label in labels:
+        reply.Add("media-size-supported", _dimensions(label))
+    end
+    _words(
+        reply,
+        "media-col-supported",
+        "media-size media-top-margin media-bottom-margin media-left-margin media-right-margin"
+    )
+    reply.Add("media-top-margin-supported", ipp.Integer(0))
+    reply.Add("media-bottom-margin-supported", ipp.Integer(0))
+    reply.Add("media-left-margin-supported", ipp.Integer(0))
+    reply.Add("media-right-margin-supported", ipp.Integer(0))
+    labels.Free()
+end
+
+func _uuid(uri: str): str:
+    hex := crypto.Sha1Hex(uri)
+    ret "urn:uuid:" + hex.Substr(0, 8) + "-" + hex.Substr(8, 4) + "-5" + hex.Substr(13, 3) + "-a" +
+        hex.Substr(17, 3) + "-" + hex.Substr(20, 12)
+end
+
+func _printer(db: sqlite.Database, reply &: ipp.Message, call: Call):
+    reply.AddGroup(ipp.GroupTag.Printer)
+    reply.Add("printer-uri-supported", ipp.Uri(call.uri))
+    reply.Add("uri-security-supported", ipp.Keyword("none"))
+    reply.Add("uri-authentication-supported", ipp.Keyword("none"))
+    reply.Add("printer-name", ipp.Name("Label queue"))
+    reply.Add("printer-info", ipp.Text("Label queue"))
+    reply.Add("printer-location", ipp.Text(""))
+    reply.Add("printer-make-and-model", ipp.Text("GoDEX G500"))
+    reply.Add("printer-uuid", ipp.Uri(_uuid(call.uri)))
+    busy := store.Printing(db)
+    state := busy ? ipp.PrinterState.Processing : ipp.PrinterState.Idle
+    reply.Add("printer-state", ipp.Enum(state as int))
+    reply.Add("printer-state-reasons", ipp.Keyword("none"))
+    reply.Add(
+        "printer-state-message", ipp.Text(store.Paused(db) ? "the queue is paused" : "")
+    )
+    reply.Add("printer-is-accepting-jobs", ipp.Boolean(true))
+    reply.Add("queued-job-count", ipp.Integer(store.Waiting(db)))
+    reply.Add("printer-up-time", ipp.Integer(time.Now() as int))
+    _words(reply, "ipp-versions-supported", "1.1 2.0")
+    _operations(reply)
+    reply.Add("charset-configured", ipp.Charset("utf-8"))
+    reply.Add("charset-supported", ipp.Charset("utf-8"))
+    reply.Add("natural-language-configured", ipp.Language("en"))
+    reply.Add("generated-natural-language-supported", ipp.Language("en"))
+    reply.Add("document-format-default", ipp.MimeType("application/octet-stream"))
+    formats := _FORMATS.Split(" ")
+    each format in formats:
+        reply.Add("document-format-supported", ipp.MimeType(format))
+    end
+    formats.FreeAll()
+    reply.Add("compression-supported", ipp.Keyword("none"))
+    reply.Add("pdl-override-supported", ipp.Keyword("attempted"))
+    reply.Add("multiple-document-jobs-supported", ipp.Boolean(false))
+    reply.Add("multiple-operation-time-out", ipp.Integer(3600))
+    _words(reply, "which-jobs-supported", "completed not-completed")
+    _words(
+        reply,
+        "job-creation-attributes-supported",
+        "copies media media-col print-color-mode print-quality printer-resolution sides"
+    )
+    _media(reply)
+    reply.Add("copies-default", ipp.Integer(1))
+    reply.Add("copies-supported", ipp.Range(1, _MAX_COPIES))
+    reply.Add("sides-default", ipp.Keyword("one-sided"))
+    reply.Add("sides-supported", ipp.Keyword("one-sided"))
+    reply.Add("color-supported", ipp.Boolean(false))
+    reply.Add("finishings-default", ipp.Enum(3))
+    reply.Add("finishings-supported", ipp.Enum(3))
+    reply.Add("pages-per-minute", ipp.Integer(30))
+    at := call.uri.Find("://")
+    reply.Add(
+        "printer-more-info",
+        ipp.Uri("http" + (at > 0 ? call.uri.Substr(at, call.uri.Len() - at) : "://localhost"))
+    )
+    reply.Add("print-color-mode-default", ipp.Keyword("monochrome"))
+    reply.Add("print-color-mode-supported", ipp.Keyword("monochrome"))
+    reply.Add("print-quality-default", ipp.Enum(4))
+    reply.Add("print-quality-supported", ipp.Enum(4))
+    reply.Add("orientation-requested-default", ipp.Enum(3))
+    reply.Add("orientation-requested-supported", ipp.Enum(3))
+    reply.Add("orientation-requested-supported", ipp.Enum(4))
+    reply.Add("output-bin-default", ipp.Keyword("face-up"))
+    reply.Add("output-bin-supported", ipp.Keyword("face-up"))
+    reply.Add("printer-resolution-default", ipp.Resolution(_DPI, _DPI))
+    reply.Add("printer-resolution-supported", ipp.Resolution(_DPI, _DPI))
+    reply.Add("pwg-raster-document-resolution-supported", ipp.Resolution(_DPI, _DPI))
+    _words(reply, "pwg-raster-document-type-supported", "black_1 sgray_8")
+    reply.Add("pwg-raster-document-sheet-back", ipp.Keyword("normal"))
+end
+
+func _wanted(request: ipp.Message, fallback: str): str:
+    mut asked := ipp.Attribute {}
+    if not request.GroupOf(ipp.GroupTag.Operation).Find("requested-attributes", asked):
+        ret fallback
+    end
+    mut names := " "
+    each value in asked.values:
+        if value.text == "all" or value.text == "printer-description" or
+            value.text == "job-description" or value.text == "job-template":
+            ret ""
+        end
+        names = names + value.text + " "
+    end
+    ret names
+end
+
+func _copy_wanted(full: ipp.Message, reply &: ipp.Message, tag: ipp.GroupTag, names: str):
+    each group in full.groups:
+        if group.Is(tag):
+            reply.AddGroup(tag)
+            each attribute in group.attributes:
+                if names.Len() == 0 or names.Includes(" " + attribute.name + " "):
+                    reply.AddCopy(attribute)
+                end
+            end
+        end
+    end
+end
+
+func _job_state(state: str): ipp.JobState:
+    if state == store.QUEUED:
+        ret ipp.JobState.Pending
+    else state == store.RECEIVING:
+        ret ipp.JobState.Held
+    else state == store.PRINTING or state == store.CANCELING:
+        ret ipp.JobState.Processing
+    else state == store.DONE:
+        ret ipp.JobState.Completed
+    else state == store.CANCELED:
+        ret ipp.JobState.Canceled
+    else state == store.ATTENTION:
+        ret ipp.JobState.Stopped
+    end
+    ret ipp.JobState.Aborted
+end
+
+func _job_reason(state: str): str:
+    if state == store.RECEIVING:
+        ret "job-incoming"
+    else state == store.PRINTING:
+        ret "job-printing"
+    else state == store.CANCELING:
+        ret "processing-to-stop-point"
+    else state == store.DONE:
+        ret "job-completed-successfully"
+    else state == store.CANCELED:
+        ret "job-canceled-by-user"
+    else state == store.FAILED:
+        ret "aborted-by-system"
+    else state == store.ATTENTION:
+        ret "printer-stopped"
+    end
+    ret "none"
+end
+
+func _finished(state: str): bool:
+    ret state == store.DONE or state == store.CANCELED or state == store.FAILED
+end
+
+func _job(reply &: ipp.Message, call: Call, job: store.Job):
+    at := call.uri.Find("/ipp/")
+    server := at > 0 ? call.uri.Substr(0, at) : "ipp://localhost"
+    reply.AddGroup(ipp.GroupTag.Job)
+    reply.Add("job-id", ipp.Integer(job.id as int))
+    reply.Add("job-uri", ipp.Uri(server + "/jobs/" + str.FromInt(job.id)))
+    reply.Add("job-printer-uri", ipp.Uri(call.uri))
+    reply.Add("job-name", ipp.Name(job.title))
+    reply.Add("job-originating-user-name", ipp.Name(_owner(job.source)))
+    reply.Add("job-state", ipp.Enum(_job_state(job.state) as int))
+    reply.Add("job-state-reasons", ipp.Keyword(_job_reason(job.state)))
+    reply.Add("job-state-message", ipp.Text(job.note))
+    reply.Add("job-printer-up-time", ipp.Integer(time.Now() as int))
+    reply.Add("time-at-creation", ipp.Integer(job.created as int))
+    if job.state == store.QUEUED or job.state == store.RECEIVING:
+        reply.Add("time-at-processing", ipp.OutOfBand(ipp.ValueTag.NoValue))
+    else:
+        reply.Add("time-at-processing", ipp.Integer(job.created as int))
+    end
+    if _finished(job.state):
+        reply.Add("time-at-completed", ipp.Integer(job.created as int))
+    else:
+        reply.Add("time-at-completed", ipp.OutOfBand(ipp.ValueTag.NoValue))
+    end
+end
+
+func _job_number(asked: ipp.Group): i64:
+    id := asked.Int("job-id")
+    if id > 0:
+        ret id
+    end
+    uri := asked.Str("job-uri")
+    at := str.LastIndex(uri, "/")
+    if at < 0:
+        ret 0
+    end
+    ret str.ToInt(uri.Substr(at + 1, uri.Len() - at - 1))
+end
+
+func _owner(source: str): str:
+    at := source.Find("@")
+    ret at < 0 ? source : source.Substr(0, at)
+end
+
+func _find(db: sqlite.Database, request: ipp.Message, job &: store.Job): bool:
+    id := _job_number(request.GroupOf(ipp.GroupTag.Operation))
+    ret id > (0 as i64) and store.Get(db, id, job)
+end
+
+func _refusal(request: ipp.Message): ipp.Status:
+    asked := request.GroupOf(ipp.GroupTag.Operation)
+    format := asked.Str("document-format")
+    if format.Len() > 0 and not (" " + _FORMATS + " ").Includes(" " + format + " "):
+        ret ipp.Status.FormatNotSupported
+    end
+    compression := asked.Str("compression")
+    if compression.Len() > 0 and compression != "none":
+        ret ipp.Status.CompressionNotSupported
+    end
+    ret ipp.Status.Ok
+end
+
+func _options(request: ipp.Message): str:
+    job := request.GroupOf(ipp.GroupTag.Job)
+    mut options := ""
+    copies := job.Int("copies", 1)
+    if copies > 1:
+        options = "copies=" + str.FromInt((copies > _MAX_COPIES ? _MAX_COPIES : copies) as i64)
+    end
+    media := job.Str("media")
+    mut width := 0
+    mut height := 0
+    mut col := ipp.Attribute {}
+    if job.Find("media-col", col):
+        size := col.values.Get(0).Get("media-size")
+        width = size.Get("x-dimension").number
+        height = size.Get("y-dimension").number
+    end
+    labels := _labels()
+    each label in labels:
+        if media == _media_name(label) or
+            (width == label.width * 100 and height == label.height * 100):
+            options = options + " media=Custom." + str.FromInt(
+                label.width as i64
+            ) + "x" + str.FromInt(
+                label.height as i64
+            ) + "mm"
+            break
+        end
+    end
+    labels.Free()
+    ret options
+end
+
+func _title(request: ipp.Message): str:
+    asked := request.GroupOf(ipp.GroupTag.Operation)
+    name := asked.Str("job-name")
+    if name.Len() > 0:
+        ret name
+    end
+    document := asked.Str("document-name")
+    ret document.Len() > 0 ? document : "IPP job"
+end
+
+func _document(h: i64, call: Call): Vector<u8>:
+    bytes := http.BodyBytes(http.Ctx(h)) as u8*
+    mut data := Vector {} as Vector<u8>
+    repeat call.length in i:
+        data.Push(bytes[call.offset + i])
+    end
+    ret data
+end
+
+func _print_job(
+    h: i64, db: sqlite.Database, request: ipp.Message, call: Call, reply &: ipp.Message
+): ipp.Status:
+    refused := _refusal(request)
+    if refused != ipp.Status.Ok:
+        ret refused
+    end
+    if call.length == 0:
+        ret ipp.Status.BadRequest
+    end
+    data := _document(h, call)
+    defer data.Free()
+    id := intake.Accept(
+        db, _settings, call.source, _title(request), data, _options(request)
+    )
+    mut job := store.Job {}
+    if id == (0 as i64) or not store.Get(db, id, job):
+        ret ipp.Status.InternalError
+    end
+    _log("job " + str.FromInt(id) + " from " + call.source + " over IPP")
+    _job(reply, call, job)
+    ret ipp.Status.Ok
+end
+
+func _create_job(
+    db: sqlite.Database, request: ipp.Message, call: Call, reply &: ipp.Message
+): ipp.Status:
+    refused := _refusal(request)
+    if refused != ipp.Status.Ok:
+        ret refused
+    end
+    draft := store.Job {
+        source = call.source, title = _title(request), options = _options(request)
+    }
+    id := store.Add(db, store.RECEIVING, draft)
+    mut job := store.Job {}
+    if id == (0 as i64) or not store.Get(db, id, job):
+        ret ipp.Status.InternalError
+    end
+    _job(reply, call, job)
+    ret ipp.Status.Ok
+end
+
+func _send_document(
+    h: i64, db: sqlite.Database, request: ipp.Message, call: Call, reply &: ipp.Message
+): ipp.Status:
+    refused := _refusal(request)
+    if refused != ipp.Status.Ok:
+        ret refused
+    end
+    mut job := store.Job {}
+    if not _find(db, request, job):
+        ret ipp.Status.NotFound
+    end
+    if job.state != store.RECEIVING:
+        ret ipp.Status.NotPossible
+    end
+    mut given := ipp.Attribute {}
+    if not request.GroupOf(ipp.GroupTag.Operation).Find("last-document", given):
+        ret ipp.Status.BadRequest
+    end
+    last := request.GroupOf(ipp.GroupTag.Operation).Int("last-document") == 1
+    if call.length > 0:
+        if job.path.Len() > 0:
+            ret ipp.Status.MultipleDocumentsNotSupported
+        end
+        data := _document(h, call)
+        defer data.Free()
+        path := intake.Save(_settings, data)
+        if path.Len() == 0 or not store.Attach(
+            db, job.id, path, data.Len() as i64, not intake.IsDocument(data)
+        ):
+            ret ipp.Status.InternalError
+        end
+    end
+    if last:
+        has_file := call.length > 0 or job.path.Len() > 0
+        next_state := has_file ? store.QUEUED : store.CANCELED
+        if not store.Move(db, job.id, store.RECEIVING, next_state, ""):
+            ret ipp.Status.NotPossible
+        end
+        _log("job " + str.FromInt(job.id) + " from " + call.source + " over IPP")
+    end
+    if not store.Get(db, job.id, job):
+        ret ipp.Status.InternalError
+    end
+    _job(reply, call, job)
+    ret ipp.Status.Ok
+end
+
+func _get_jobs(db: sqlite.Database, request: ipp.Message, call: Call, reply &: ipp.Message):
+    asked := request.GroupOf(ipp.GroupTag.Operation)
+    finished := asked.Str("which-jobs") == "completed"
+    limit := asked.Int("limit", _JOBS_SHOWN)
+    mine := asked.Int("my-jobs") == 1
+    user := asked.Str("requesting-user-name")
+    jobs := store.Recent(db, _JOBS_SHOWN)
+    mut shown := 0
+    repeat jobs.Len() in i:
+        at := finished ? i : jobs.Len() - 1 - i
+        job := jobs.Get(at)
+        owned := not mine or _owner(job.source) == user
+        if _finished(job.state) == finished and owned and shown < limit:
+            _job(reply, call, job)
+            shown++
+        end
+    end
+    jobs.Free()
+end
+
+func _well_formed(request: ipp.Message): bool:
+    asked := request.GroupOf(ipp.GroupTag.Operation)
+    ret asked.attributes.Len() >= 2 and asked.attributes.Get(0).name == "attributes-charset" and
+        asked.attributes.Get(1).name == "attributes-natural-language" and (asked.Str(
+            "printer-uri"
+        ).Len() > 0 or asked.Str("job-uri").Len() > 0)
+end
+
+func _perform(
+    h: i64, db: sqlite.Database, request: ipp.Message, call: Call, reply &: ipp.Message
+): ipp.Status:
+    if request.major < 1 or request.major > 2:
+        ret ipp.Status.VersionNotSupported
+    end
+    if request.request_id <= 0 or not _well_formed(request):
+        ret ipp.Status.BadRequest
+    end
+    if request.Is(ipp.Operation.GetPrinterAttributes):
+        mut full := ipp.Response(request, ipp.Status.Ok)
+        _printer(db, full, call)
+        _copy_wanted(full, reply, ipp.GroupTag.Printer, _wanted(request, ""))
+        ipp.Free(full)
+        ret ipp.Status.Ok
+    else request.Is(ipp.Operation.ValidateJob):
+        ret _refusal(request)
+    else request.Is(ipp.Operation.PrintJob):
+        ret _print_job(h, db, request, call, reply)
+    else request.Is(ipp.Operation.CreateJob):
+        ret _create_job(db, request, call, reply)
+    else request.Is(ipp.Operation.SendDocument):
+        ret _send_document(h, db, request, call, reply)
+    else request.Is(ipp.Operation.GetJobs):
+        mut full := ipp.Response(request, ipp.Status.Ok)
+        _get_jobs(db, request, call, full)
+        _copy_wanted(full, reply, ipp.GroupTag.Job, _wanted(request, " job-uri job-id "))
+        ipp.Free(full)
+        ret ipp.Status.Ok
+    end
+    if not request.Is(ipp.Operation.GetJobAttributes) and not request.Is(ipp.Operation.CancelJob):
+        ret ipp.Status.OperationNotSupported
+    end
+    mut job := store.Job {}
+    if not _find(db, request, job):
+        ret ipp.Status.NotFound
+    end
+    if request.Is(ipp.Operation.GetJobAttributes):
+        mut full := ipp.Response(request, ipp.Status.Ok)
+        _job(full, call, job)
+        _copy_wanted(full, reply, ipp.GroupTag.Job, _wanted(request, ""))
+        ipp.Free(full)
+        ret ipp.Status.Ok
+    end
+    ret store.Cancel(db, job.id).Len() > 0 ? ipp.Status.Ok : ipp.Status.NotPossible
+end
+
+func _source(ctx: http.Context, address: str, user: str): str:
+    name := http.Param(ctx, "name")
+    computer := name.Len() > 0 ? name : address
+    ret user.Len() > 0 ? user + "@" + computer : computer
+end
+
+func _bad(ctx: http.Context, status: int, why: str):
+    http.SetStatus(ctx, status)
+    http.Text(ctx, why)
+end
+
+func _about(h: i64):
+    ctx := http.Ctx(h)
+    http.Text(ctx, "This is the label queue printer. Add it with its ipp:// address.")
+end
+
+func _ipp(h: i64):
+    ctx := http.Ctx(h)
+    address := http.ClientAddr(h)
+    if not conf.Allowed(_settings, address):
+        _log("refused " + address)
+        _bad(ctx, 403, "this address may not print")
+        ret
+    end
+    if not str.StartsWith(http.Header(ctx, "Content-Type"), "application/ipp"):
+        _bad(ctx, 400, "not an IPP request")
+        ret
+    end
+    try:
+        mut request := try ipp.Decode(http.BodyBytes(ctx), http.BodyLen(ctx))
+        operation := request.GroupOf(ipp.GroupTag.Operation)
+        asked := operation.Str("printer-uri")
+        call := Call {
+            uri = asked.Len() > 0 ? asked : "ipp://localhost/ipp/print",
+            source = _source(ctx, address, operation.Str("requesting-user-name")),
+            offset = request.data_start,
+            length = http.BodyLen(ctx) - request.data_start
+        }
+        db := store.Open(_settings.data_dir)
+        mut reply := ipp.Response(request, ipp.Status.Ok)
+        status := _perform(h, db, request, call, reply)
+        reply.code = status as int
+        _closed := sqlite.Close(db)
+        mut bytes := try ipp.Encode(reply)
+        http.Bytes(h, "application/ipp", bytes.data, bytes.len)
+        compress.BufFree(bytes)
+        ipp.Free(reply)
+        ipp.Free(request)
+    catch e:
+        _log("bad IPP request from " + address + ": " + e.message)
+        _bad(ctx, 400, "bad request")
+    end
+end
+
+pub func Serve(settings: conf.Settings): bool:
+    _settings = settings
+    mut r := router.NewRouter()
+    router.Get(r, "/ipp/print", _about)
+    router.Get(r, "/ipp/print/:name", _about)
+    router.Post(r, "/", _ipp)
+    router.Post(r, "/ipp/print", _ipp)
+    router.Post(r, "/ipp/print/:name", _ipp)
+    mut server := http.NewServer(settings.ipp_port)
+    http.SetHost(server, settings.bind)
+    http.SetMaxBodyBytes(settings.max_job_mb * 1024 * 1024)
+    http.Use(server, r)
+    ret http.RunBackground(server)
+end
