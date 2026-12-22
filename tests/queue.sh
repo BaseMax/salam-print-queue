@@ -7,7 +7,8 @@ export FAKE=$work/cups
 export PATH=$here/fakecups:$PATH
 mkdir -p "$FAKE/printed"
 port=$((20000 + RANDOM % 20000))
-printf '[server]\nbind = 127.0.0.1\nport = %s\ndata_dir = %s/data\nidle_seconds = 3\nmax_job_mb = 1\n[printer]\nname = G500\n' "$port" "$work" >"$work/spq.ini"
+web=$((port + 1))
+printf '[server]\nbind = 127.0.0.1\nport = %s\ndata_dir = %s/data\nidle_seconds = 3\nmax_job_mb = 1\n[printer]\nname = G500\n[web]\nport = %s\npassword = pw\n' "$port" "$work" "$web" >"$work/spq.ini"
 failed=0
 server=
 
@@ -139,6 +140,23 @@ sleep 4
 expect 9 queued
 rm "$FAKE/down"
 expect 9 done
+
+api() { curl -s -m 5 -u admin:pw "$@"; }
+code() { curl -s -m 5 -o /dev/null -w '%{http_code}' "$@"; }
+
+check "the dashboard needs the password" [ "$(code "http://127.0.0.1:$web/api/state")" = 401 ]
+check "a wrong password is refused" [ "$(code -u admin:no "http://127.0.0.1:$web/api/state")" = 401 ]
+check "a cross-site post is refused" [ "$(code -u admin:pw -X POST "http://127.0.0.1:$web/api/pause")" = 403 ]
+api -H 'X-Spq: 1' -X POST "http://127.0.0.1:$web/api/pause" >/dev/null
+check "the queue is paused from the web" grep -q '"paused":true' <(api "http://127.0.0.1:$web/api/state")
+api -H 'X-Spq: 1' -F "file=@$work/label.pdf" "http://127.0.0.1:$web/api/upload" >/dev/null
+expect 10 queued
+api -H 'X-Spq: 1' -X POST "http://127.0.0.1:$web/api/cancel/10" >/dev/null
+expect 10 canceled
+api -H 'X-Spq: 1' -X POST "http://127.0.0.1:$web/api/retry/10" >/dev/null
+api -H 'X-Spq: 1' -X POST "http://127.0.0.1:$web/api/resume" >/dev/null
+expect 10 done
+check "the uploaded file reaches the printer unchanged" cmp -s "$work/label.pdf" "$FAKE/printed/$(cat "$FAKE/count")"
 
 stop
 [ "$failed" = 0 ] || cat "$work/server.log"

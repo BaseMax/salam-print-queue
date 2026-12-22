@@ -14,19 +14,22 @@ computer with the GoDEX driver --TCP 9100--> spq (Linux) --> CUPS --USB--> print
 - Passes printer-language jobs to the printer unchanged; renders PDF, PostScript, PNG and JPEG through the CUPS driver.
 - Keeps the queue on disk, so a restart loses nothing and sends nothing twice.
 - Shows why the printer stopped (for example out of labels).
-- Lists, cancels, retries, pauses and resumes jobs from the command line.
+- Lists, cancels, retries, pauses and resumes jobs from the command line or a web dashboard.
+- Takes files uploaded on the web dashboard.
 
 Tested with a real CUPS in a container (raw queue, and a generic label driver for documents). Not yet tested with a GoDEX G500 or from a real Windows or macOS computer.
 
-Not built yet: web dashboard, upload page, client tool, driverless IPP printing.
+Not built yet: client tool, driverless IPP printing.
 
 ## Build
 
 It needs a Salam compiler and standard library newer than 0.7.6, built from the `main` branch, and the SQLite development package.
 
 ```sh
-salam build server/main.salam --output=spq
+./build.sh
 ```
+
+This builds the server as `spq` and the dashboard into `public/`. Set `SALAM` to use another compiler.
 
 ## Run
 
@@ -51,6 +54,10 @@ Before real use, set `printer.name` in `spq.ini` to the queue name from `lpstat 
 
 Pass the same `--config` to these commands as to the service.
 
+## Dashboard
+
+Set `web.password` in `spq.ini`, then open `http://print-server:8080` and sign in with any user name and that password. The dashboard is off while the password is empty. It uses plain HTTP, so use it only on your own network or through the VPN.
+
 ## Settings
 
 | Key | Default | Meaning |
@@ -63,6 +70,9 @@ Pass the same `--config` to these commands as to the service.
 | `server.max_job_mb` | `32` | largest accepted job |
 | `server.keep_days` | `7` | how long done, canceled and failed jobs are kept; jobs that need attention stay |
 | `printer.name` | empty (CUPS default) | CUPS printer to use |
+| `web.port` | `8080` | dashboard port |
+| `web.password` | empty (dashboard off) | dashboard password |
+| `web.dir` | `public` | built dashboard files, relative to the settings file |
 
 Port 9100 has no password, as on any network printer. Set `server.allow` and do not expose the port to the internet.
 
