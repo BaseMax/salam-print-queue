@@ -19,7 +19,7 @@ computer with the GoDEX driver --TCP 9100--> spq (Linux) --> CUPS --USB--> print
 
 Tested with a real CUPS in a container (raw queue, and a generic label driver for documents). Not yet tested with a GoDEX G500 or from a real Windows or macOS computer.
 
-Not built yet: client tool, driverless IPP printing.
+Not built yet: driverless IPP printing.
 
 ## Build
 
@@ -29,7 +29,7 @@ It needs a Salam compiler and standard library newer than 0.7.6, built from the 
 ./build.sh
 ```
 
-This builds the server as `spq` and the dashboard into `public/`. Set `SALAM` to use another compiler.
+This builds the server as `spq`, the client tool as `spq-client` and the dashboard into `public/`. Set `SALAM` to use another compiler.
 
 ## Run
 

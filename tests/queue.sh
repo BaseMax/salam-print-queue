@@ -1,6 +1,7 @@
 #!/bin/bash
 set -u
 spq=$(realpath "${1:?usage: tests/queue.sh path/to/spq}")
+client=$spq-client
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 export FAKE=$work/cups
@@ -157,6 +158,16 @@ api -H 'X-Spq: 1' -X POST "http://127.0.0.1:$web/api/retry/10" >/dev/null
 api -H 'X-Spq: 1' -X POST "http://127.0.0.1:$web/api/resume" >/dev/null
 expect 10 done
 check "the uploaded file reaches the printer unchanged" cmp -s "$work/label.pdf" "$FAKE/printed/$(cat "$FAKE/count")"
+
+check "the client reaches the server" "$client" test 127.0.0.1 --port "$port"
+"$client" send 127.0.0.1 "$work/label.pdf" --port "$port" >/dev/null
+expect 11 done
+check "the client file reaches the printer unchanged" cmp -s "$work/label.pdf" "$FAKE/printed/$(cat "$FAKE/count")"
+"$client" add print-server --port "$port" >/dev/null
+check "the client adds a printer with the G500 model" grep -qx -- "-p LabelQueue -E -v socket://print-server:$port -m godex/G500.ppd" "$FAKE/admin"
+"$client" remove >/dev/null
+check "the client removes the printer" grep -qx -- "-x LabelQueue" "$FAKE/admin"
+check "the client refuses a strange server name" bash -c '! "$1" add "x;id" >/dev/null 2>&1' _ "$client"
 
 stop
 [ "$failed" = 0 ] || cat "$work/server.log"

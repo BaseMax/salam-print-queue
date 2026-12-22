@@ -1,0 +1,3 @@
+#!/bin/sh
+echo "drv:///sample.drv/generic.ppd Generic PostScript Printer"
+echo "godex/G500.ppd GoDEX G500"

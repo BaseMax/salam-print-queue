@@ -4,6 +4,29 @@ Each computer uses the normal GoDEX G500 driver, but sends to the server instead
 
 These steps have not been tried on a real Windows or macOS computer yet.
 
+## With the client tool
+
+`spq-client` does the steps below for you. Run it as administrator on Windows, or with `sudo` on macOS and Linux, after the GoDEX driver is installed.
+
+```sh
+spq-client test print-server
+spq-client add print-server
+spq-client send print-server label.pdf
+spq-client remove
+```
+
+`add` looks for a driver with G500 in its name. If it finds none, give the name after the server.
+
+Build the Windows program on Linux (needs MinGW):
+
+```sh
+salam build client/main.salam --target=x86_64-w64-windows-gnu --output=dist/spq-client.exe
+```
+
+On macOS, build it on the Mac with `salam build client/main.salam --output=spq-client`.
+
+The Windows program has been built but never run.
+
 ## Windows 10 and 11
 
 1. Install the GoDEX G500 driver from GoDEX.
