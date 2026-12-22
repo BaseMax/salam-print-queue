@@ -1,0 +1,126 @@
+package intake
+
+import db.sqlite
+import fs
+import mem
+import net.tcp
+import str
+import thread
+import time
+
+include conf "../conf/conf.salam"
+include store "../store/store.salam"
+
+const _LISTENERS := 8
+const _CHUNK := 65536
+
+mut _server := tcp.Server {}
+mut _settings := conf.Settings {}
+
+func _log(text: str):
+    println time.FormatISO(time.Now()), text
+end
+
+func _starts(data: Vector<u8>, magic: str): bool:
+    if data.Len() < magic.Len():
+        ret false
+    end
+    repeat magic.Len() in i:
+        if data.Get(i) as int != char_code(magic.Substr(i, 1)):
+            ret false
+        end
+    end
+    ret true
+end
+
+func _receive(c: tcp.Conn, limit: int, data &: Vector<u8>): bool:
+    buf := mem.Allocate(_CHUNK as u64)
+    bytes := buf as u8*
+    mut ok := true
+    until true:
+        n := tcp.ReadBytes(c, buf, _CHUNK)
+        if n == 0:
+            break
+        end
+        if n < 0 or data.Len() + n > limit:
+            ok = false
+            break
+        end
+        repeat n in i:
+            data.Push(bytes[i])
+        end
+    end
+    mem.Free(buf)
+    ret ok
+end
+
+func _serve(c: tcp.Conn):
+    peer := tcp.PeerAddr(c)
+    if not conf.Allowed(_settings, peer):
+        _log("refused " + peer)
+        ret
+    end
+    tcp.SetReadDeadline(c, _settings.idle_seconds * 1000)
+    mut data := Vector {} as Vector<u8>
+    defer data.Free()
+    if not _receive(c, _settings.max_job_mb * 1024 * 1024, data):
+        _log("dropped an incomplete or too large job from " + peer)
+        ret
+    end
+    if data.Len() == 0:
+        ret
+    end
+    db := store.Open(_settings.data_dir)
+    defer _closed := sqlite.Close(db)
+    id := Accept(db, _settings, peer, "network job", data)
+    if id > (0 as i64):
+        _log(
+            "job " + str.FromInt(id) + " from " + peer + ", " + str.FromInt(
+                data.Len() as i64
+            ) + " bytes"
+        )
+    else:
+        _log("cannot store the job from " + peer)
+    end
+end
+
+func _listen():
+    until true:
+        c := tcp.Accept(_server)
+        if tcp.ConnOk(c):
+            _serve(c)
+            tcp.Close(c)
+        end
+    end
+end
+
+pub func IsDocument(data: Vector<u8>): bool:
+    if _starts(data, "%PDF") or _starts(data, "%!PS") or _starts(data, "GIF8"):
+        ret true
+    end
+    png := data.Len() > 4 and data.Get(0) as int == 137 and data.Get(1) as int == 80
+    jpeg := data.Len() > 3 and data.Get(0) as int == 255 and data.Get(1) as int == 216
+    ret png or jpeg
+end
+
+pub func Accept(
+    db: sqlite.Database, settings: conf.Settings, source: str, title: str, data: Vector<u8>
+): i64:
+    path := conf.SpoolDir(settings) + "/" + str.FromInt(time.NowNanos()) + ".job"
+    if fs.WriteAllBytes(path, data) < 0:
+        ret 0
+    end
+    ret store.Add(db, source, title, path, data.Len() as i64, not IsDocument(data))
+end
+
+pub func Serve(settings: conf.Settings): bool:
+    _settings = settings
+    _server = tcp.BindOn(settings.bind, settings.port)
+    if not tcp.Ok(_server):
+        ret false
+    end
+    repeat _LISTENERS:
+        _t := thread.SpawnStack(&_listen as i64, null, 1048576 as u64)
+    end
+    ret true
+end
