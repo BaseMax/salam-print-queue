@@ -1,0 +1,208 @@
+package web
+
+import crypto
+import db.sqlite
+import encoding
+import encoding.json
+import fs
+import net.http
+import net.mime
+import net.router
+import str
+import thread
+
+include conf "../conf/conf.salam"
+include intake "../intake/intake.salam"
+include store "../store/store.salam"
+
+const _JOBS_SHOWN := 50
+
+mut _settings := conf.Settings {}
+
+struct View:
+    pub paused: bool = false
+    pub jobs: Vector<store.Job> = Vector {}
+end
+
+struct Answer:
+    pub error: str = ""
+end
+
+func _allowed(ctx: http.Context): bool:
+    header := http.Header(ctx, "Authorization")
+    if str.StartsWith(header, "Basic "):
+        try:
+            pair := encoding.Base64Decode(header.Substr(6, header.Len() - 6))
+            colon := pair.Find(":")
+            if colon >= 0 and crypto.SecretEquals(
+                pair.Substr(colon + 1, pair.Len() - colon - 1), _settings.web_password
+            ):
+                ret true
+            end
+        catch _e:
+            ret _refuse(ctx)
+        end
+    end
+    ret _refuse(ctx)
+end
+
+func _refuse(ctx: http.Context): bool:
+    http.SetHeader(ctx, "WWW-Authenticate", `Basic realm="print queue"`)
+    http.SetStatus(ctx, 401)
+    http.Text(ctx, "sign in to see the print queue")
+    ret false
+end
+
+func _may_change(ctx: http.Context): bool:
+    if not _allowed(ctx):
+        ret false
+    end
+    if http.Header(ctx, "X-Spq").Len() == 0:
+        http.SetStatus(ctx, 403)
+        http.Text(ctx, "missing header")
+        ret false
+    end
+    ret true
+end
+
+func _answer(ctx: http.Context, error: str):
+    if error.Len() > 0:
+        http.SetStatus(ctx, 409)
+    end
+    http.Json(ctx, json.Marshal(Answer { error = error }))
+end
+
+func _file(ctx: http.Context, name: str, kind: str):
+    if not _allowed(ctx):
+        ret
+    end
+    path := _settings.web_dir + "/" + name
+    if not fs.Exists(path):
+        http.SetStatus(ctx, 404)
+        http.Text(ctx, "the dashboard is not built, see the README")
+        ret
+    end
+    if kind == "html":
+        http.Html(ctx, fs.ReadText(path))
+        ret
+    end
+    http.Text(ctx, fs.ReadText(path))
+    http.SetHeader(ctx, "Content-Type", kind)
+end
+
+func _page(h: i64):
+    _file(http.Ctx(h), "dashboard.html", "html")
+end
+
+func _script(h: i64):
+    _file(http.Ctx(h), "dashboard.js", "text/javascript; charset=utf-8")
+end
+
+func _style(h: i64):
+    _file(http.Ctx(h), "dashboard.css", "text/css; charset=utf-8")
+end
+
+func _state(h: i64):
+    ctx := http.Ctx(h)
+    if not _allowed(ctx):
+        ret
+    end
+    db := store.Open(_settings.data_dir)
+    defer _closed := sqlite.Close(db)
+    view := View { paused = store.Paused(db), jobs = store.Recent(db, _JOBS_SHOWN) }
+    http.Json(ctx, json.Marshal(view))
+end
+
+func _pause(h: i64):
+    _set_paused(http.Ctx(h), true)
+end
+
+func _resume(h: i64):
+    _set_paused(http.Ctx(h), false)
+end
+
+func _set_paused(ctx: http.Context, paused: bool):
+    if not _may_change(ctx):
+        ret
+    end
+    db := store.Open(_settings.data_dir)
+    defer _closed := sqlite.Close(db)
+    store.SetPaused(db, paused)
+    _answer(ctx, "")
+end
+
+func _cancel(h: i64):
+    ctx := http.Ctx(h)
+    if not _may_change(ctx):
+        ret
+    end
+    db := store.Open(_settings.data_dir)
+    defer _closed := sqlite.Close(db)
+    done := store.Cancel(db, str.ToInt(http.Param(ctx, "id")) as i64)
+    _answer(ctx, done.Len() > 0 ? "" : "that job is not waiting or printing")
+end
+
+func _retry(h: i64):
+    ctx := http.Ctx(h)
+    if not _may_change(ctx):
+        ret
+    end
+    db := store.Open(_settings.data_dir)
+    defer _closed := sqlite.Close(db)
+    _answer(ctx, store.Retry(db, str.ToInt(http.Param(ctx, "id")) as i64))
+end
+
+func _upload(h: i64):
+    ctx := http.Ctx(h)
+    if not _may_change(ctx):
+        ret
+    end
+    mut form := http.Multipart(ctx)
+    defer mime.FreeMultipart(form)
+    db := store.Open(_settings.data_dir)
+    defer _closed := sqlite.Close(db)
+    mut queued := 0
+    each part in form.items:
+        if part.filename.Len() > 0:
+            mut data := Vector {} as Vector<u8>
+            if part.path.Len() > 0:
+                data = fs.ReadAllBytes(part.path)
+            else:
+                bytes := part.body.data as u8*
+                repeat part.body.len in i:
+                    data.Push(bytes[i])
+                end
+            end
+            if data.Len() > 0 and intake.Accept(
+                db, _settings, "web", part.filename, data
+            ) > (0 as i64):
+                queued++
+            end
+            data.Free()
+        end
+    end
+    _answer(ctx, queued > 0 ? "" : "no file was queued")
+end
+
+func _run():
+    mut r := router.NewRouter()
+    router.Get(r, "/", _page)
+    router.Get(r, "/dashboard.js", _script)
+    router.Get(r, "/dashboard.css", _style)
+    router.Get(r, "/api/state", _state)
+    router.Post(r, "/api/pause", _pause)
+    router.Post(r, "/api/resume", _resume)
+    router.Post(r, "/api/cancel/:id", _cancel)
+    router.Post(r, "/api/retry/:id", _retry)
+    router.Post(r, "/api/upload", _upload)
+    mut server := http.NewServer(_settings.web_port)
+    http.SetHost(server, _settings.bind)
+    http.SetMaxBodyBytes(_settings.max_job_mb * 1024 * 1024)
+    http.Use(server, r)
+    http.Run(server)
+end
+
+pub func Serve(settings: conf.Settings):
+    _settings = settings
+    _t := thread.SpawnStack(&_run as i64, null, 8388608 as u64)
+end

@@ -14,6 +14,9 @@ pub struct Settings:
     pub idle_seconds: int = 30
     pub max_job_mb: int = 32
     pub keep_days: int = 7
+    pub web_port: int = 8080
+    pub web_password: str = ""
+    pub web_dir: str = "public"
 end
 
 pub func Load(path: str): Settings:
@@ -30,10 +33,16 @@ pub func Load(path: str): Settings:
     s.idle_seconds = config.GetInt(c, "server.idle_seconds", s.idle_seconds as i64) as int
     s.max_job_mb = config.GetInt(c, "server.max_job_mb", s.max_job_mb as i64) as int
     s.keep_days = config.GetInt(c, "server.keep_days", s.keep_days as i64) as int
+    s.web_port = config.GetInt(c, "web.port", s.web_port as i64) as int
+    s.web_password = str.Clone(config.GetOr(c, "web.password", s.web_password))
+    s.web_dir = str.Clone(config.GetOr(c, "web.dir", s.web_dir))
     s.printer = str.Clone(config.GetOr(c, "printer.name", s.printer))
     config.Free(c)
     if not filepath.IsAbs(s.data_dir):
         s.data_dir = filepath.Join(filepath.Dir(filepath.Abs(path)), s.data_dir)
+    end
+    if not filepath.IsAbs(s.web_dir):
+        s.web_dir = filepath.Join(filepath.Dir(filepath.Abs(path)), s.web_dir)
     end
     ret s
 end

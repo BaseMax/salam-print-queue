@@ -12,6 +12,7 @@ import time
 include conf "conf/conf.salam"
 include store "store/store.salam"
 include intake "intake/intake.salam"
+include web "web/web.salam"
 include worker "worker/worker.salam"
 
 const _SERVICE := "salam-print-queue"
@@ -35,6 +36,10 @@ func _serve(settings: conf.Settings): int:
         ret 1
     end
     println "listening on", settings.bind, "port", settings.port
+    if settings.web_password.Len() > 0:
+        web.Serve(settings)
+        println "dashboard on port", settings.web_port
+    end
     worker.Run(settings)
     ret 0
 end
@@ -78,28 +83,19 @@ func _jobs(db: sqlite.Database): int:
 end
 
 func _cancel(db: sqlite.Database, id: i64): int:
-    if store.Move(db, id, store.QUEUED, store.CANCELED, ""):
-        println "canceled job", id
-        ret 0
+    done := store.Cancel(db, id)
+    if done.Len() == 0:
+        printerrln "job", id, "is not waiting or printing"
+        ret 1
     end
-    if store.Move(db, id, store.PRINTING, store.CANCELING, ""):
-        println "canceling job", id
-        ret 0
-    end
-    printerrln "job", id, "is not waiting or printing"
-    ret 1
+    println done, "job", id
+    ret 0
 end
 
 func _retry(db: sqlite.Database, id: i64): int:
-    mut job := store.Job {}
-    if not store.Get(db, id, job) or not fs.Exists(job.path):
-        printerrln "job", id, "is gone"
-        ret 1
-    end
-    finished := job.state == store.DONE or job.state == store.FAILED or
-        job.state == store.CANCELED or job.state == store.ATTENTION
-    if not finished or not store.Requeue(db, id, job.state):
-        printerrln "job", id, "is still in the queue"
+    error := store.Retry(db, id)
+    if error.Len() > 0:
+        printerrln "cannot retry job", id, "-", error
         ret 1
     end
     println "queued job", id
