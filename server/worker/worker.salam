@@ -30,6 +30,7 @@ func _cancel(db: sqlite.Database, job: store.Job):
     if job.cups_id.Len() > 0 and not cups.Cancel(job.cups_id):
         if cups.Check(job.cups_id) == cups.State.Pending:
             store.SetNote(db, job.id, "CUPS did not cancel the job yet")
+            sync.SleepMs(_SLOW_POLL_MS)
             ret
         end
     end
@@ -74,6 +75,11 @@ func _start(db: sqlite.Database, settings: conf.Settings, job: store.Job):
         ret
     end
     sent := cups.Submit(settings.printer, job.path, job.title, job.raw)
+    if sent.error.Len() > 0 and not cups.Running():
+        _wait := store.Move(db, job.id, store.PRINTING, store.QUEUED, "waiting for CUPS")
+        sync.SleepMs(_SLOW_POLL_MS)
+        ret
+    end
     if sent.error.Len() > 0:
         _finish(db, job.id, store.FAILED, sent.error)
         ret

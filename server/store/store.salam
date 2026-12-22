@@ -145,6 +145,20 @@ pub func Move(db: sqlite.Database, id: i64, from: str, next_state: str, note: st
     ret sqlite.Changes(db) > 0
 end
 
+pub func Requeue(db: sqlite.Database, id: i64, from: str): bool:
+    mut a := sql.NewArgs()
+    sql.AddText(a, QUEUED)
+    sql.AddInt(a, time.Now())
+    sql.AddInt(a, id)
+    sql.AddText(a, from)
+    ok := db.ExecArgs(
+        "UPDATE jobs SET state = ?, note = '', cups_id = '', updated = ? WHERE id = ? AND state = ?",
+        a
+    ) == 0 and sqlite.Changes(db) > 0
+    sql.FreeArgs(a)
+    ret ok
+end
+
 pub func SetNote(db: sqlite.Database, id: i64, note: str):
     mut a := sql.NewArgs()
     sql.AddText(a, note)
@@ -177,7 +191,9 @@ end
 
 pub func Expired(db: sqlite.Database, before: i64): Vector<Job>:
     ret _list(
-        db, _COLUMNS + "WHERE state IN ('done', 'canceled') AND updated < " + str.FromInt(before)
+        db,
+        _COLUMNS + "WHERE state IN ('done', 'canceled', 'failed') AND updated < " +
+            str.FromInt(before)
     )
 end
 

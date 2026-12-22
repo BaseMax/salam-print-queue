@@ -98,7 +98,7 @@ func _retry(db: sqlite.Database, id: i64): int:
     end
     finished := job.state == store.DONE or job.state == store.FAILED or
         job.state == store.CANCELED or job.state == store.ATTENTION
-    if not finished or not store.Move(db, id, job.state, store.QUEUED, ""):
+    if not finished or not store.Requeue(db, id, job.state):
         printerrln "job", id, "is still in the queue"
         ret 1
     end

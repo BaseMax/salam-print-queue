@@ -1,5 +1,7 @@
 #!/bin/sh
 set -eu
+echo x >>"$FAKE/cancels"
+[ -e "$FAKE/stuck" ] && exit 1
 grep -vx "$1" "$FAKE/pending" >"$FAKE/pending.new" || true
 mv "$FAKE/pending.new" "$FAKE/pending"
 printf '%s user 1024\n\tAlerts: job-canceled-by-user\n' "$1" >>"$FAKE/completed"
