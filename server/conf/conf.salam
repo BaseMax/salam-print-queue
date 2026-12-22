@@ -1,6 +1,7 @@
 package conf
 
 import config
+import filepath
 import fs
 import str
 
@@ -18,6 +19,7 @@ end
 pub func Load(path: str): Settings:
     mut s := Settings {}
     if not fs.Exists(path):
+        s.data_dir = filepath.Abs(s.data_dir)
         ret s
     end
     mut c := config.LoadINI(path)
@@ -30,6 +32,9 @@ pub func Load(path: str): Settings:
     s.keep_days = config.GetInt(c, "server.keep_days", s.keep_days as i64) as int
     s.printer = str.Clone(config.GetOr(c, "printer.name", s.printer))
     config.Free(c)
+    if not filepath.IsAbs(s.data_dir):
+        s.data_dir = filepath.Join(filepath.Dir(filepath.Abs(path)), s.data_dir)
+    end
     ret s
 end
 
