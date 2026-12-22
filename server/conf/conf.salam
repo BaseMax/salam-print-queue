@@ -17,6 +17,8 @@ pub struct Settings:
     pub web_port: int = 8080
     pub web_password: str = ""
     pub web_dir: str = "public"
+    pub ipp_port: int = 8631
+    pub media: str = "100x150,100x100,100x50"
 end
 
 pub func Load(path: str): Settings:
@@ -37,6 +39,8 @@ pub func Load(path: str): Settings:
     s.web_password = str.Clone(config.GetOr(c, "web.password", s.web_password))
     s.web_dir = str.Clone(config.GetOr(c, "web.dir", s.web_dir))
     s.printer = str.Clone(config.GetOr(c, "printer.name", s.printer))
+    s.ipp_port = config.GetInt(c, "ipp.port", s.ipp_port as i64) as int
+    s.media = str.Clone(config.GetOr(c, "printer.labels", s.media))
     config.Free(c)
     if not filepath.IsAbs(s.data_dir):
         s.data_dir = filepath.Join(filepath.Dir(filepath.Abs(path)), s.data_dir)

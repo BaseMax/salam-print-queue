@@ -85,7 +85,7 @@ pub func FinishedState(listing: str, id: str): State:
     ret state
 end
 
-pub func Submit(printer: str, path: str, title: str, raw: bool): Sent:
+pub func Submit(printer: str, path: str, title: str, raw: bool, options: str): Sent:
     mut args := Vector {} as Vector<str>
     if printer.Len() > 0:
         args.Push("-d")
@@ -97,9 +97,20 @@ pub func Submit(printer: str, path: str, title: str, raw: bool): Sent:
         args.Push("-o")
         args.Push("raw")
     end
+    words := options.Split(" ")
+    each word in words:
+        if str.StartsWith(word, "copies="):
+            args.Push("-n")
+            args.Push(word.Substr(7, word.Len() - 7))
+        else word.Len() > 0:
+            args.Push("-o")
+            args.Push(word)
+        end
+    end
     args.Push("--")
     args.Push(path)
     res := _run("lp", args)
+    words.FreeAll()
     if res.code != 0:
         why := res.err.Trim()
         ret Sent { error = str.Clone(why.Len() > 0 ? why : "cannot run lp") }

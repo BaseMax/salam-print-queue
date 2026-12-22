@@ -95,7 +95,9 @@ func _listen():
 end
 
 pub func IsDocument(data: Vector<u8>): bool:
-    if _starts(data, "%PDF") or _starts(data, "%!PS") or _starts(data, "GIF8"):
+    if _starts(
+        data, "%PDF"
+    ) or _starts(data, "%!PS") or _starts(data, "GIF8") or _starts(data, "RaS2"):
         ret true
     end
     png := data.Len() > 4 and data.Get(0) as int == 137 and data.Get(1) as int == 80
@@ -103,14 +105,35 @@ pub func IsDocument(data: Vector<u8>): bool:
     ret png or jpeg
 end
 
-pub func Accept(
-    db: sqlite.Database, settings: conf.Settings, source: str, title: str, data: Vector<u8>
-): i64:
+pub func Save(settings: conf.Settings, data: Vector<u8>): str:
     path := conf.SpoolDir(settings) + "/" + str.FromInt(time.NowNanos()) + ".job"
     if fs.WriteAllBytes(path, data) < 0:
+        ret ""
+    end
+    ret path
+end
+
+pub func Accept(
+    db: sqlite.Database,
+    settings: conf.Settings,
+    source: str,
+    title: str,
+    data: Vector<u8>,
+    options: str = ""
+): i64:
+    path := Save(settings, data)
+    if path.Len() == 0:
         ret 0
     end
-    ret store.Add(db, source, title, path, data.Len() as i64, not IsDocument(data))
+    job := store.Job {
+        source = source,
+        title = title,
+        path = path,
+        size = data.Len() as i64,
+        raw = not IsDocument(data),
+        options = options
+    }
+    ret store.Add(db, store.QUEUED, job)
 end
 
 pub func Serve(settings: conf.Settings): bool:

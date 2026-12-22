@@ -13,9 +13,10 @@ pub const DONE := "done"
 pub const FAILED := "failed"
 pub const CANCELED := "canceled"
 pub const ATTENTION := "attention"
+pub const RECEIVING := "receiving"
 
-const _COLUMNS := "SELECT id, state, source, title, path, size, raw, cups_id, note, created FROM jobs "
-const _BY_ID := "SELECT id, state, source, title, path, size, raw, cups_id, note, created FROM jobs WHERE id = "
+const _COLUMNS := "SELECT id, state, source, title, path, size, raw, cups_id, note, created, options FROM jobs "
+const _BY_ID := "SELECT id, state, source, title, path, size, raw, cups_id, note, created, options FROM jobs WHERE id = "
 
 pub struct Job:
     pub id: i64 = 0
@@ -30,6 +31,8 @@ pub struct Job:
     pub cups_id: str = ""
     pub note: str = ""
     pub created: i64 = 0
+    @json "-"
+    pub options: str = ""
 end
 
 func _read(rows: sqlite.Rows): Job:
@@ -43,7 +46,8 @@ func _read(rows: sqlite.Rows): Job:
         raw = rows.Int(6) != 0,
         cups_id = rows.Text(7),
         note = rows.Text(8),
-        created = rows.Int64(9)
+        created = rows.Int64(9),
+        options = rows.Text(10)
     }
 end
 
@@ -65,26 +69,28 @@ pub func Open(data_dir: str): sqlite.Database:
     _w := sqlite.SetWAL(db, true)
     _a := sqlite.Exec(
         db,
-        "CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, state TEXT NOT NULL, source TEXT NOT NULL, title TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, raw INTEGER NOT NULL, cups_id TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, updated INTEGER NOT NULL)"
+        "CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, state TEXT NOT NULL, source TEXT NOT NULL, title TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, raw INTEGER NOT NULL, cups_id TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, updated INTEGER NOT NULL, options TEXT NOT NULL DEFAULT '')"
     )
+    _o := sqlite.Exec(db, "ALTER TABLE jobs ADD COLUMN options TEXT NOT NULL DEFAULT ''")
     _b := sqlite.Exec(
         db, "CREATE TABLE IF NOT EXISTS flags (name TEXT PRIMARY KEY, value TEXT NOT NULL)"
     )
     ret db
 end
 
-pub func Add(db: sqlite.Database, source: str, title: str, path: str, size: i64, raw: bool): i64:
+pub func Add(db: sqlite.Database, state: str, job: Job): i64:
     mut a := sql.NewArgs()
-    sql.AddText(a, QUEUED)
-    sql.AddText(a, source)
-    sql.AddText(a, title)
-    sql.AddText(a, path)
-    sql.AddInt(a, size)
-    sql.AddInt(a, raw ? 1 as i64 : 0 as i64)
+    sql.AddText(a, state)
+    sql.AddText(a, job.source)
+    sql.AddText(a, job.title)
+    sql.AddText(a, job.path)
+    sql.AddInt(a, job.size)
+    sql.AddInt(a, job.raw ? 1 as i64 : 0 as i64)
+    sql.AddText(a, job.options)
     sql.AddInt(a, time.Now())
     sql.AddInt(a, time.Now())
     if db.ExecArgs(
-        "INSERT INTO jobs (state, source, title, path, size, raw, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO jobs (state, source, title, path, size, raw, options, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         a
     ) != 0:
         sql.FreeArgs(a)
@@ -92,6 +98,49 @@ pub func Add(db: sqlite.Database, source: str, title: str, path: str, size: i64,
     end
     sql.FreeArgs(a)
     ret sqlite.LastInsertId(db)
+end
+
+pub func Attach(db: sqlite.Database, id: i64, path: str, size: i64, raw: bool): bool:
+    mut a := sql.NewArgs()
+    sql.AddText(a, path)
+    sql.AddInt(a, size)
+    sql.AddInt(a, raw ? 1 as i64 : 0 as i64)
+    sql.AddInt(a, time.Now())
+    sql.AddInt(a, id)
+    ok := db.ExecArgs(
+        "UPDATE jobs SET path = ?, size = ?, raw = ?, updated = ? WHERE id = ? AND state = 'receiving' AND path = ''",
+        a
+    ) == 0 and sqlite.Changes(db) > 0
+    sql.FreeArgs(a)
+    ret ok
+end
+
+pub func Abandon(db: sqlite.Database, before: i64):
+    _r := sqlite.Exec(
+        db,
+        "UPDATE jobs SET state = 'failed', note = 'the file never arrived' WHERE state = 'receiving' AND updated < " +
+            str.FromInt(before)
+    )
+end
+
+pub func Waiting(db: sqlite.Database): int:
+    rows := sqlite.Query(
+        db,
+        "SELECT COUNT(*) FROM jobs WHERE state IN ('receiving', 'queued', 'printing', 'canceling')"
+    )
+    mut count := 0
+    if rows.Next():
+        count = rows.Int(0)
+    end
+    _c := rows.Close()
+    ret count
+end
+
+pub func Printing(db: sqlite.Database): bool:
+    rows := sqlite.Query(db, "SELECT 1 FROM jobs WHERE state IN ('printing', 'canceling') LIMIT 1")
+    busy := rows.Next()
+    _c := rows.Close()
+    ret busy
 end
 
 pub func Get(db: sqlite.Database, id: i64, job &: Job): bool:
@@ -179,7 +228,7 @@ pub func SetCupsId(db: sqlite.Database, id: i64, cups_id: str):
 end
 
 pub func Cancel(db: sqlite.Database, id: i64): str:
-    if Move(db, id, QUEUED, CANCELED, ""):
+    if Move(db, id, QUEUED, CANCELED, "") or Move(db, id, RECEIVING, CANCELED, ""):
         ret "canceled"
     end
     if Move(db, id, PRINTING, CANCELING, ""):

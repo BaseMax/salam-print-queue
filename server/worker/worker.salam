@@ -74,7 +74,7 @@ func _start(db: sqlite.Database, settings: conf.Settings, job: store.Job):
     if not store.Move(db, job.id, store.QUEUED, store.PRINTING, ""):
         ret
     end
-    sent := cups.Submit(settings.printer, job.path, job.title, job.raw)
+    sent := cups.Submit(settings.printer, job.path, job.title, job.raw, job.options)
     if sent.error.Len() > 0 and not cups.Running():
         _wait := store.Move(db, job.id, store.PRINTING, store.QUEUED, "waiting for CUPS")
         sync.SleepMs(_SLOW_POLL_MS)
@@ -104,6 +104,7 @@ end
 
 func _clean(db: sqlite.Database, settings: conf.Settings):
     before := time.Now() - (settings.keep_days as i64) * (86400 as i64)
+    store.Abandon(db, time.Now() - (3600 as i64))
     old := store.Expired(db, before)
     each job in old:
         _removed := os.Remove(job.path)
