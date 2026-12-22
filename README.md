@@ -19,7 +19,9 @@ computer with no driver        --IPP 8631--> spq
 - Lists, cancels, retries, pauses and resumes jobs from the command line or a web dashboard.
 - Takes files uploaded on the web dashboard.
 
-Tested with a real CUPS in a container: the raw queue, documents through a generic label driver, `ipptool`'s IPP 1.1 and 2.0 tests, and a CUPS client that added the IPP printer with `-m everywhere` and printed. Not yet tested with a GoDEX G500 or from a real Windows or macOS computer.
+Tested with a real CUPS in a container: the raw queue, documents through a generic label driver, `ipptool`'s IPP 1.1 and 2.0 tests (no failures, optional features skipped), and a CUPS client that added the IPP printer with `-m everywhere` and printed. Not yet tested with a GoDEX G500 or from a real Windows or macOS computer.
+
+It is not a certified IPP Everywhere printer: `ipptool`'s `ipp-everywhere` test fails, because several optional-looking operations and attributes that profile requires are missing. For Windows, use the GoDEX driver on port 9100 first.
 
 ## Build
 
