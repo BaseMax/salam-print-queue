@@ -1,0 +1,185 @@
+package main
+
+import db.sqlite
+import filepath
+import fs
+import os
+import os.desktop
+import os.service
+import str
+import time
+
+include conf "conf/conf.salam"
+include store "store/store.salam"
+include intake "intake/intake.salam"
+include worker "worker/worker.salam"
+
+const _SERVICE := "salam-print-queue"
+
+func _usage():
+    println "usage: spq [--config spq.ini] COMMAND"
+    println "  serve          receive jobs and print them one at a time"
+    println "  print FILE     add a file to the queue"
+    println "  jobs           list the latest jobs"
+    println "  cancel ID      cancel a waiting or printing job"
+    println "  retry ID       queue a finished job again"
+    println "  pause          hold the queue"
+    println "  resume         continue the queue"
+    println "  install        run the server as a system service (as root)"
+    println "  uninstall      remove the service"
+end
+
+func _serve(settings: conf.Settings): int:
+    if not intake.Serve(settings):
+        printerrln "cannot listen on", settings.bind, "port", settings.port
+        ret 1
+    end
+    println "listening on", settings.bind, "port", settings.port
+    worker.Run(settings)
+    ret 0
+end
+
+func _print(db: sqlite.Database, settings: conf.Settings, file: str): int:
+    if not fs.Exists(file):
+        printerrln "there is no file", file
+        ret 1
+    end
+    data := fs.ReadAllBytes(file)
+    defer data.Free()
+    if data.Len() == 0:
+        printerrln "the file is empty"
+        ret 1
+    end
+    id := intake.Accept(db, settings, "local", file, data)
+    if id == (0 as i64):
+        printerrln "cannot queue", file
+        ret 1
+    end
+    println "queued job", id
+    ret 0
+end
+
+func _jobs(db: sqlite.Database): int:
+    if store.Paused(db):
+        println "the queue is paused"
+    end
+    jobs := store.Recent(db, 30)
+    each job in jobs:
+        println job.id,
+            job.state,
+            time.FormatISO(job.created),
+            job.source,
+            job.size,
+            job.title,
+            job.note
+    end
+    jobs.Free()
+    ret 0
+end
+
+func _cancel(db: sqlite.Database, id: i64): int:
+    if store.Move(db, id, store.QUEUED, store.CANCELED, ""):
+        println "canceled job", id
+        ret 0
+    end
+    if store.Move(db, id, store.PRINTING, store.CANCELING, ""):
+        println "canceling job", id
+        ret 0
+    end
+    printerrln "job", id, "is not waiting or printing"
+    ret 1
+end
+
+func _retry(db: sqlite.Database, id: i64): int:
+    mut job := store.Job {}
+    if not store.Get(db, id, job) or not fs.Exists(job.path):
+        printerrln "job", id, "is gone"
+        ret 1
+    end
+    finished := job.state == store.DONE or job.state == store.FAILED or
+        job.state == store.CANCELED or job.state == store.ATTENTION
+    if not finished or not store.Move(db, id, job.state, store.QUEUED, ""):
+        printerrln "job", id, "is still in the queue"
+        ret 1
+    end
+    println "queued job", id
+    ret 0
+end
+
+func _install(path: str): int:
+    mut args := Vector {} as Vector<str>
+    args.Push("--config")
+    args.Push(filepath.Abs(path))
+    args.Push("serve")
+    mut spec := service.NewSystemService(_SERVICE, desktop.ExecutablePath(), args)
+    spec.description = "Salam print queue"
+    spec.keep_alive = true
+    if not service.Install(spec) or not service.Start(_SERVICE, service.Kind.SystemService):
+        printerrln "cannot install the service, run this as root"
+        ret 1
+    end
+    println "installed and started", _SERVICE
+    ret 0
+end
+
+func _uninstall(): int:
+    _stopped := service.Stop(_SERVICE, service.Kind.SystemService)
+    if not service.Uninstall(_SERVICE, service.Kind.SystemService):
+        printerrln "cannot remove the service, run this as root"
+        ret 1
+    end
+    println "removed", _SERVICE
+    ret 0
+end
+
+func _run(settings: conf.Settings, command: str, value: str): int:
+    if os.MkdirAll(conf.SpoolDir(settings)) < 0:
+        printerrln "cannot create", conf.SpoolDir(settings)
+        ret 1
+    end
+    db := store.Open(settings.data_dir)
+    if not sqlite.Ok(db):
+        printerrln "cannot open the queue database"
+        ret 1
+    end
+    defer _closed := sqlite.Close(db)
+    if command == "serve":
+        ret _serve(settings)
+    else command == "print" and value.Len() > 0:
+        ret _print(db, settings, value)
+    else command == "jobs":
+        ret _jobs(db)
+    else command == "cancel" and value.Len() > 0:
+        ret _cancel(db, str.ToInt(value) as i64)
+    else command == "retry" and value.Len() > 0:
+        ret _retry(db, str.ToInt(value) as i64)
+    else command == "pause" or command == "resume":
+        store.SetPaused(db, command == "pause")
+        println command == "pause" ? "paused" : "resumed"
+        ret 0
+    end
+    _usage()
+    ret 1
+end
+
+func main:
+    argv := os.Args()
+    mut at := 1
+    mut path := "spq.ini"
+    if argv.Len() > 2 and argv.Get(1) == "--config":
+        path = argv.Get(2)
+        at = 3
+    end
+    if argv.Len() <= at:
+        _usage()
+        ret 1
+    end
+    command := argv.Get(at)
+    if command == "install":
+        ret _install(path)
+    else command == "uninstall":
+        ret _uninstall()
+    end
+    value := argv.Len() > at + 1 ? argv.Get(at + 1) : ""
+    ret _run(conf.Load(path), command, value)
+end
