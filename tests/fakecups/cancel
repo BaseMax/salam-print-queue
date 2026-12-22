@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+grep -vx "$1" "$FAKE/pending" >"$FAKE/pending.new" || true
+mv "$FAKE/pending.new" "$FAKE/pending"
+printf '%s user 1024\n\tAlerts: job-canceled-by-user\n' "$1" >>"$FAKE/completed"

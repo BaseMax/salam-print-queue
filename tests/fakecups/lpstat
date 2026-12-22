@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+touch "$FAKE/pending" "$FAKE/completed"
+case "$*" in
+"-W not-completed -o")
+    if [ ! -e "$FAKE/hold" ]; then
+        while read -r id; do
+            printf '%s user 1024\n\tAlerts: job-completed-successfully\n' "$id" >>"$FAKE/completed"
+        done <"$FAKE/pending"
+        : >"$FAKE/pending"
+    fi
+    while read -r id; do
+        printf '%s user 1024\n' "$id"
+    done <"$FAKE/pending"
+    ;;
+"-l -W completed -o") cat "$FAKE/completed" ;;
+"-l -p "*) printf 'printer G500 is idle.\n\tAlerts: none\n' ;;
+*) exit 1 ;;
+esac

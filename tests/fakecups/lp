@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+raw=no
+while [ $# -gt 1 ]; do
+    case "$1" in
+    -d | -t) shift 2 ;;
+    -o) [ "$2" = raw ] && raw=yes; shift 2 ;;
+    --) shift ;;
+    *) break ;;
+    esac
+done
+n=$(($(cat "$FAKE/count" 2>/dev/null || echo 0) + 1))
+echo "$n" >"$FAKE/count"
+cp "$1" "$FAKE/printed/$n"
+echo "$raw" >"$FAKE/printed/$n.raw"
+echo "G500-$n" >>"$FAKE/pending"
+echo "request id is G500-$n (1 file(s))"
