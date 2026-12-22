@@ -1,0 +1,186 @@
+package store
+
+import db.sql
+import db.sqlite
+import str
+import time
+
+pub const QUEUED := "queued"
+pub const PRINTING := "printing"
+pub const CANCELING := "canceling"
+pub const DONE := "done"
+pub const FAILED := "failed"
+pub const CANCELED := "canceled"
+pub const ATTENTION := "attention"
+
+const _COLUMNS := "SELECT id, state, source, title, path, size, raw, cups_id, note, created FROM jobs "
+
+pub struct Job:
+    pub id: i64 = 0
+    pub state: str = ""
+    pub source: str = ""
+    pub title: str = ""
+    pub path: str = ""
+    pub size: i64 = 0
+    pub raw: bool = false
+    pub cups_id: str = ""
+    pub note: str = ""
+    pub created: i64 = 0
+end
+
+func _read(rows: sqlite.Rows): Job:
+    ret Job {
+        id = rows.Int64(0),
+        state = str.Clone(rows.Text(1)),
+        source = str.Clone(rows.Text(2)),
+        title = str.Clone(rows.Text(3)),
+        path = str.Clone(rows.Text(4)),
+        size = rows.Int64(5),
+        raw = rows.Int(6) != 0,
+        cups_id = str.Clone(rows.Text(7)),
+        note = str.Clone(rows.Text(8)),
+        created = rows.Int64(9)
+    }
+end
+
+func _list(db: sqlite.Database, query: str): Vector<Job>:
+    mut out := Vector {} as Vector<Job>
+    rows := sqlite.Query(db, query)
+    until rows.Next():
+        out.Push(_read(rows))
+    end
+    _c := rows.Close()
+    ret out
+end
+
+pub func Open(data_dir: str): sqlite.Database:
+    db := sqlite.Open(data_dir + "/queue.db")
+    if not sqlite.Ok(db):
+        ret db
+    end
+    _w := sqlite.SetWAL(db, true)
+    _a := sqlite.Exec(
+        db,
+        "CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, state TEXT NOT NULL, source TEXT NOT NULL, title TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, raw INTEGER NOT NULL, cups_id TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, updated INTEGER NOT NULL)"
+    )
+    _b := sqlite.Exec(
+        db, "CREATE TABLE IF NOT EXISTS flags (name TEXT PRIMARY KEY, value TEXT NOT NULL)"
+    )
+    ret db
+end
+
+pub func Add(db: sqlite.Database, source: str, title: str, path: str, size: i64, raw: bool): i64:
+    mut a := sql.NewArgs()
+    sql.AddText(a, QUEUED)
+    sql.AddText(a, source)
+    sql.AddText(a, title)
+    sql.AddText(a, path)
+    sql.AddInt(a, size)
+    sql.AddInt(a, raw ? 1 as i64 : 0 as i64)
+    sql.AddInt(a, time.Now())
+    sql.AddInt(a, time.Now())
+    if db.ExecArgs(
+        "INSERT INTO jobs (state, source, title, path, size, raw, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        a
+    ) != 0:
+        sql.FreeArgs(a)
+        ret 0
+    end
+    sql.FreeArgs(a)
+    ret sqlite.LastInsertId(db)
+end
+
+pub func Get(db: sqlite.Database, id: i64, job &: Job): bool:
+    number := str.FromInt(id)
+    query := _COLUMNS + "WHERE id = " + number
+    found := _list(db, query)
+    mut ok := false
+    if found.Len() > 0:
+        job = found.Get(0)
+        ok = true
+    end
+    found.Free()
+    ret ok
+end
+
+pub func Next(db: sqlite.Database, job &: Job): bool:
+    found := _list(db, _COLUMNS + "WHERE state IN ('printing', 'canceling') ORDER BY id LIMIT 1")
+    if found.Len() > 0:
+        job = found.Get(0)
+        found.Free()
+        ret true
+    end
+    found.Free()
+    if Paused(db):
+        ret false
+    end
+    waiting := _list(db, _COLUMNS + "WHERE state = 'queued' ORDER BY id LIMIT 1")
+    mut ok := false
+    if waiting.Len() > 0:
+        job = waiting.Get(0)
+        ok = true
+    end
+    waiting.Free()
+    ret ok
+end
+
+pub func Recent(db: sqlite.Database, limit: int): Vector<Job>:
+    ret _list(db, _COLUMNS + "ORDER BY id DESC LIMIT " + str.FromInt(limit as i64))
+end
+
+pub func Move(db: sqlite.Database, id: i64, from: str, next_state: str, note: str): bool:
+    mut a := sql.NewArgs()
+    sql.AddText(a, next_state)
+    sql.AddText(a, note)
+    sql.AddInt(a, time.Now())
+    sql.AddInt(a, id)
+    sql.AddText(a, from)
+    if db.ExecArgs(
+        "UPDATE jobs SET state = ?, note = ?, updated = ? WHERE id = ? AND state = ?", a
+    ) != 0:
+        sql.FreeArgs(a)
+        ret false
+    end
+    sql.FreeArgs(a)
+    ret sqlite.Changes(db) > 0
+end
+
+pub func SetNote(db: sqlite.Database, id: i64, note: str):
+    mut a := sql.NewArgs()
+    sql.AddText(a, note)
+    sql.AddInt(a, id)
+    _r := db.ExecArgs("UPDATE jobs SET note = ? WHERE id = ?", a)
+    sql.FreeArgs(a)
+end
+
+pub func SetCupsId(db: sqlite.Database, id: i64, cups_id: str):
+    mut a := sql.NewArgs()
+    sql.AddText(a, cups_id)
+    sql.AddInt(a, id)
+    _r := db.ExecArgs("UPDATE jobs SET cups_id = ? WHERE id = ?", a)
+    sql.FreeArgs(a)
+end
+
+pub func Paused(db: sqlite.Database): bool:
+    rows := sqlite.Query(db, "SELECT value FROM flags WHERE name = 'paused'")
+    paused := rows.Next() and rows.Text(0) == "1"
+    _c := rows.Close()
+    ret paused
+end
+
+pub func SetPaused(db: sqlite.Database, paused: bool):
+    value := paused ? "1" : "0"
+    _r := sqlite.Exec(
+        db, "INSERT OR REPLACE INTO flags (name, value) VALUES ('paused', '" + value + "')"
+    )
+end
+
+pub func Expired(db: sqlite.Database, before: i64): Vector<Job>:
+    ret _list(
+        db, _COLUMNS + "WHERE state IN ('done', 'canceled') AND updated < " + str.FromInt(before)
+    )
+end
+
+pub func Forget(db: sqlite.Database, id: i64):
+    _r := sqlite.Exec(db, "DELETE FROM jobs WHERE id = " + str.FromInt(id))
+end
