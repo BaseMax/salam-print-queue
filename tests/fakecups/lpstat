@@ -2,6 +2,9 @@
 set -eu
 touch "$FAKE/pending" "$FAKE/completed"
 case "$*" in
+"-r")
+    if [ -e "$FAKE/down" ]; then echo "scheduler is not running"; else echo "scheduler is running"; fi
+    ;;
 "-W not-completed -o")
     if [ ! -e "$FAKE/hold" ]; then
         while read -r id; do

@@ -1,5 +1,11 @@
 #!/bin/sh
 set -eu
+[ -e "$FAKE/down" ] && { echo "lp: Error - scheduler not responding." >&2; exit 1; }
+if [ -e "$FAKE/block" ]; then
+    touch "$FAKE/blocked"
+    while [ -e "$FAKE/block" ]; do sleep 0.1; done
+    exit 1
+fi
 raw=no
 while [ $# -gt 1 ]; do
     case "$1" in

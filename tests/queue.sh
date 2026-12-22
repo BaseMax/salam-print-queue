@@ -102,6 +102,44 @@ check "too large and empty jobs are not queued" [ -z "$(state 7)" ]
 run print "$work/label.pdf" >/dev/null
 expect 7 done
 
+touch "$FAKE/block"
+run retry 4 >/dev/null
+expect 4 printing
+for _ in $(seq 50); do
+    [ -e "$FAKE/blocked" ] && break
+    sleep 0.1
+done
+kill -9 "$server" 2>/dev/null
+wait "$server" 2>/dev/null
+rm "$FAKE/block"
+sleep 1
+start
+expect 4 attention
+
+touch "$FAKE/hold" "$FAKE/stuck"
+: >"$FAKE/cancels"
+send "$work/label.ezpl"
+expect 8 printing
+run cancel 8 >/dev/null
+sleep 4
+check "a failing cancel is retried slowly" [ "$(wc -l <"$FAKE/cancels")" -le 4 ]
+rm "$FAKE/stuck"
+expect 8 canceled
+rm "$FAKE/hold"
+
+exec 4<>"/dev/tcp/127.0.0.1/$port"
+printf 'half a label' >&4
+sleep 5
+exec 4>&-
+check "a stalled job is not printed" [ -z "$(state 9)" ]
+
+touch "$FAKE/down"
+send "$work/label.ezpl"
+sleep 4
+expect 9 queued
+rm "$FAKE/down"
+expect 9 done
+
 stop
 [ "$failed" = 0 ] || cat "$work/server.log"
 rm -rf "$work"

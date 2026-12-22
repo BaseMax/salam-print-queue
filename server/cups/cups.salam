@@ -122,6 +122,11 @@ pub func Check(id: str): State:
     ret FinishedState(finished.out, id)
 end
 
+pub func Running(): bool:
+    res := _run("lpstat", _list(["-r"]))
+    ret res.code == 0 and not str.Contains(res.out, "not running")
+end
+
 pub func Cancel(id: str): bool:
     res := _run("cancel", _list([id]))
     ret res.code == 0
