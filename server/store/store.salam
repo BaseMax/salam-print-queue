@@ -2,6 +2,7 @@ package store
 
 import db.sql
 import db.sqlite
+import fs
 import str
 import time
 
@@ -21,9 +22,11 @@ pub struct Job:
     pub state: str = ""
     pub source: str = ""
     pub title: str = ""
+    @json "-"
     pub path: str = ""
     pub size: i64 = 0
     pub raw: bool = false
+    @json "-"
     pub cups_id: str = ""
     pub note: str = ""
     pub created: i64 = 0
@@ -173,6 +176,29 @@ pub func SetCupsId(db: sqlite.Database, id: i64, cups_id: str):
     sql.AddInt(a, id)
     _r := db.ExecArgs("UPDATE jobs SET cups_id = ? WHERE id = ?", a)
     sql.FreeArgs(a)
+end
+
+pub func Cancel(db: sqlite.Database, id: i64): str:
+    if Move(db, id, QUEUED, CANCELED, ""):
+        ret "canceled"
+    end
+    if Move(db, id, PRINTING, CANCELING, ""):
+        ret "canceling"
+    end
+    ret ""
+end
+
+pub func Retry(db: sqlite.Database, id: i64): str:
+    mut job := Job {}
+    if not Get(db, id, job) or not fs.Exists(job.path):
+        ret "that job is gone"
+    end
+    finished := job.state == DONE or job.state == FAILED or job.state == CANCELED or
+        job.state == ATTENTION
+    if not finished or not Requeue(db, id, job.state):
+        ret "that job is still in the queue"
+    end
+    ret ""
 end
 
 pub func Paused(db: sqlite.Database): bool:
