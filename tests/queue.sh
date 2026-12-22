@@ -9,7 +9,8 @@ export PATH=$here/fakecups:$PATH
 mkdir -p "$FAKE/printed"
 port=$((20000 + RANDOM % 20000))
 web=$((port + 1))
-printf '[server]\nbind = 127.0.0.1\nport = %s\ndata_dir = %s/data\nidle_seconds = 3\nmax_job_mb = 1\n[printer]\nname = G500\n[web]\nport = %s\npassword = pw\n' "$port" "$work" "$web" >"$work/spq.ini"
+ipp=$((port + 2))
+printf '[server]\nbind = 127.0.0.1\nport = %s\ndata_dir = %s/data\nidle_seconds = 3\nmax_job_mb = 1\n[printer]\nname = G500\n[web]\nport = %s\npassword = pw\n[ipp]\nport = %s\n' "$port" "$work" "$web" "$ipp" >"$work/spq.ini"
 failed=0
 server=
 
@@ -168,6 +169,17 @@ check "the client adds a printer with the G500 model" grep -qx -- "-p LabelQueue
 "$client" remove >/dev/null
 check "the client removes the printer" grep -qx -- "-x LabelQueue" "$FAKE/admin"
 check "the client refuses a strange server name" bash -c '! "$1" add "x;id" >/dev/null 2>&1' _ "$client"
+
+ipp_client() { python3 -I "$here/ipp.py" "$ipp" "$1" "$work/label.pdf"; }
+check "IPP describes the printer and its labels" ipp_client attributes
+job=$(ipp_client print)
+expect "$job" done
+last=$(cat "$FAKE/count")
+check "the IPP file reaches the printer unchanged" cmp -s "$work/label.pdf" "$FAKE/printed/$last"
+check "copies and label size reach CUPS" grep -q "copies=2 media=Custom.100x50mm" "$FAKE/printed/$last.options"
+job=$(ipp_client create-send)
+expect "$job" done
+check "IPP refuses a format it cannot print" ipp_client refused
 
 stop
 [ "$failed" = 0 ] || cat "$work/server.log"

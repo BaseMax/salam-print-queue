@@ -27,6 +27,26 @@ On macOS, build it on the Mac with `salam build client/main.salam --output=spq-c
 
 The Windows program has been built but never run.
 
+## Without the GoDEX driver (IPP)
+
+The server also answers as a driverless printer. It draws the label on the server, so the computer needs no GoDEX software. This has been tried from a Linux CUPS client only, not from Windows or macOS.
+
+```sh
+spq-client add print-server --ipp
+```
+
+By hand:
+
+- macOS or Linux:
+
+  ```sh
+  sudo lpadmin -p LabelQueue -E -v ipp://print-server:8631/ipp/print/MY-COMPUTER -m everywhere
+  ```
+
+- Windows: Settings, Printers and scanners, Add device, "The printer that I want isn't listed", "Select a shared printer by name", then enter `http://print-server:8631/ipp/print/MY-COMPUTER`.
+
+Replace `MY-COMPUTER` with a name for that computer; it is shown in the job list. Check that the label size in the print dialog matches the paper.
+
 ## Windows 10 and 11
 
 1. Install the GoDEX G500 driver from GoDEX.

@@ -6,24 +6,24 @@ Written in [Salam](https://github.com/SalamLang/Salam).
 
 ```
 computer with the GoDEX driver --TCP 9100--> spq (Linux) --> CUPS --USB--> printer
+computer with no driver        --IPP 8631--> spq
 ```
 
 ## What it does today
 
 - Receives jobs on raw port 9100, the protocol of network printers.
+- Is also a driverless IPP printer on port 8631, with your label sizes.
 - Passes printer-language jobs to the printer unchanged; renders PDF, PostScript, PNG and JPEG through the CUPS driver.
 - Keeps the queue on disk, so a restart loses nothing and sends nothing twice.
 - Shows why the printer stopped (for example out of labels).
 - Lists, cancels, retries, pauses and resumes jobs from the command line or a web dashboard.
 - Takes files uploaded on the web dashboard.
 
-Tested with a real CUPS in a container (raw queue, and a generic label driver for documents). Not yet tested with a GoDEX G500 or from a real Windows or macOS computer.
-
-Not built yet: driverless IPP printing.
+Tested with a real CUPS in a container: the raw queue, documents through a generic label driver, `ipptool`'s IPP 1.1 and 2.0 tests, and a CUPS client that added the IPP printer with `-m everywhere` and printed. Not yet tested with a GoDEX G500 or from a real Windows or macOS computer.
 
 ## Build
 
-It needs a Salam compiler and standard library newer than 0.7.6, built from the `main` branch, and the SQLite development package.
+It needs a Salam compiler and standard library newer than 0.7.6, built from the `main` branch (for `net.ipp` and chunked request bodies), and the SQLite development package.
 
 ```sh
 ./build.sh
@@ -70,11 +70,13 @@ Set `web.password` in `spq.ini`, then open `http://print-server:8080` and sign i
 | `server.max_job_mb` | `32` | largest accepted job |
 | `server.keep_days` | `7` | how long done, canceled and failed jobs are kept; jobs that need attention stay |
 | `printer.name` | empty (CUPS default) | CUPS printer to use |
+| `printer.labels` | `100x150,100x100,100x50` | label sizes in millimetres offered over IPP, the first is the default |
+| `ipp.port` | `8631` | driverless printing port, `0` turns it off |
 | `web.port` | `8080` | dashboard port |
 | `web.password` | empty (dashboard off) | dashboard password |
 | `web.dir` | `public` | built dashboard files, relative to the settings file |
 
-Port 9100 has no password, as on any network printer. Set `server.allow` and do not expose the port to the internet.
+Ports 9100 and 8631 have no password, as on any network printer. Set `server.allow` and do not expose them to the internet. Over IPP, the user name and computer name shown for a job are what the client says they are.
 
 ## Add the printer on each computer
 
