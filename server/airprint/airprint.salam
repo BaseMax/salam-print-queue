@@ -244,8 +244,6 @@ func _job_state(state: str): ipp.JobState:
         ret ipp.JobState.Completed
     else state == store.CANCELED:
         ret ipp.JobState.Canceled
-    else state == store.ATTENTION:
-        ret ipp.JobState.Stopped
     end
     ret ipp.JobState.Aborted
 end
@@ -261,16 +259,15 @@ func _job_reason(state: str): str:
         ret "job-completed-successfully"
     else state == store.CANCELED:
         ret "job-canceled-by-user"
-    else state == store.FAILED:
+    else state == store.FAILED or state == store.ATTENTION:
         ret "aborted-by-system"
-    else state == store.ATTENTION:
-        ret "printer-stopped"
     end
     ret "none"
 end
 
 func _finished(state: str): bool:
-    ret state == store.DONE or state == store.CANCELED or state == store.FAILED
+    ret state == store.DONE or state == store.CANCELED or state == store.FAILED or
+        state == store.ATTENTION
 end
 
 func _job(reply &: ipp.Message, call: Call, job: store.Job):
