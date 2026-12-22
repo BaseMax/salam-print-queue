@@ -1,3 +1,5 @@
+import concurrent.futures
+import socket
 import struct
 import sys
 import urllib.request
@@ -68,3 +70,17 @@ elif command == "create-send":
 elif command == "refused":
     reply = request(port, 0x0002, [(0x49, b"document-format", b"text/html")], data)
     check(status(reply) == 0x040A, "an unknown format was accepted")
+elif command == "burst":
+    raw = int(sys.argv[4])
+
+    def over_raw(_):
+        with socket.create_connection(("127.0.0.1", raw), timeout=30) as link:
+            link.sendall(data)
+
+    def over_ipp(_):
+        check(status(request(port, 0x0002, document=data)) == 0, "a parallel print-job failed")
+
+    with concurrent.futures.ThreadPoolExecutor(30) as pool:
+        work = [pool.submit(over_raw if i % 2 else over_ipp, i) for i in range(30)]
+        for item in work:
+            item.result()

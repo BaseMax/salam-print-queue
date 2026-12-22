@@ -181,6 +181,13 @@ job=$(ipp_client create-send)
 expect "$job" done
 check "IPP refuses a format it cannot print" ipp_client refused
 
+newest() { run jobs | awk '$1 ~ /^[0-9]+$/ { print $1; exit }'; }
+run pause >/dev/null
+before=$(newest)
+python3 -I "$here/ipp.py" "$ipp" burst "$work/label.pdf" "$port"
+sleep 2
+check "no job is lost when thirty arrive at once" [ "$(($(newest) - before))" = 30 ]
+
 stop
 [ "$failed" = 0 ] || cat "$work/server.log"
 rm -rf "$work"
